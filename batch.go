@@ -212,11 +212,19 @@ func (b *Batcher) writeWithRetry(ctx context.Context, recs []*etllogpb.JobRun) e
 		var we *WriteError
 		if errors.As(err, &we) && len(we.Failed) > 0 {
 			// The rest of the request was not applied; drop the bad
-			// records and try the good ones again straight away.
+			// records and try the good ones again straight away. Indexes
+			// that don't match a record we sent are ignored; if that leaves
+			// nothing to drop, resending would fail the same way forever.
 			bad := make(map[int]bool, len(we.Failed))
 			for _, f := range we.Failed {
-				bad[f.Index] = true
-				rejected = append(rejected, f)
+				if f.Index >= 0 && f.Index < len(recs) && !bad[f.Index] {
+					bad[f.Index] = true
+					f.Record = recs[f.Index]
+					rejected = append(rejected, f)
+				}
+			}
+			if len(bad) == 0 {
+				return done(err)
 			}
 			keep := make([]*etllogpb.JobRun, 0, len(recs)-len(bad))
 			for i, r := range recs {

@@ -476,3 +476,65 @@ func TestBatcherCloseDeadlineStopsStuckCancelFlush(t *testing.T) {
 	<-h.started // shutdown flush is stuck in the background
 	closeWithin(t, b)
 }
+
+// badIndexSink always rejects a record index that doesn't exist, like a
+// buggy third-party sink. It stops after 100 calls so the test can't hang.
+type badIndexSink struct{ calls int }
+
+func (s *badIndexSink) Write(_ context.Context, recs ...*etllogpb.JobRun) error {
+	s.calls++
+	if s.calls > 100 {
+		return errors.New("spun")
+	}
+	return &WriteError{Failed: []FailedRecord{{Index: len(recs) + 5, Reason: "bogus"}}}
+}
+func (s *badIndexSink) Close(context.Context) error { return nil }
+
+func TestBatcherWriteErrorWithBadIndexesDoesNotSpin(t *testing.T) {
+	s := &badIndexSink{}
+	b := NewBatcher(context.Background(), s, BatchOptions{MaxRetries: 3})
+	err := b.Write(context.Background(), rec("a.one"), rec("a.two"))
+	if s.calls != 1 {
+		t.Fatalf("sink called %d times, want 1 (nothing could be dropped, so no resend)", s.calls)
+	}
+	var we *WriteError
+	if !errors.As(err, &we) {
+		t.Fatalf("got %v, want the sink's *WriteError", err)
+	}
+}
+
+func TestBatcherWriteErrorIgnoresOutOfRangeIndexes(t *testing.T) {
+	inner := &rejectOnce{bad: []int{1, 99}}
+	b := NewBatcher(context.Background(), inner, BatchOptions{MaxRecords: 3})
+	err := b.Write(context.Background(), rec("a.zero"), rec("a.one"), rec("a.two"))
+	var we *WriteError
+	if !errors.As(err, &we) || len(we.Failed) != 1 || we.Failed[0].Index != 1 {
+		t.Fatalf("got %v, want only the in-range rejected record reported", err)
+	}
+	if got := inner.sizes(); !slices.Equal(got, []int{2}) {
+		t.Fatalf("resent batches %v, want [2]", got)
+	}
+}
+
+// rejectOnce rejects the given indexes on its first Write, then accepts.
+type rejectOnce struct {
+	fakeSink
+	bad  []int
+	done bool
+}
+
+func (r *rejectOnce) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
+	if !r.done {
+		r.done = true
+		we := &WriteError{}
+		for _, i := range r.bad {
+			f := FailedRecord{Index: i, Reason: "bad"}
+			if i < len(recs) {
+				f.Record = recs[i]
+			}
+			we.Failed = append(we.Failed, f)
+		}
+		return we
+	}
+	return r.fakeSink.Write(ctx, recs...)
+}
