@@ -14,7 +14,7 @@ Requirements:
 - **12-factor:** all configuration comes from environment variables. CLI flags may override env vars but must not be required. There are no config files the app needs to run and no hard-coded endpoints or credentials. Write diagnostics to stderr; stdout is reserved for CLI output.
 
 ## Status
-The project is at the scaffolding stage: `go.mod`, the `Makefile`, the proto schema (`proto/etllog/v1/jobrun.proto` → `etllogpb/`) and `ValidateJobName` exist; there's no git repo or CI. Lint config is `.golangci.yml` (golangci-lint v2). Keep this file in sync as those are added.
+The project is at the scaffolding stage: `go.mod`, the `Makefile`, the proto schema (`proto/etllog/v1/jobrun.proto` → `etllogpb/`) `ValidateJobName`, the `Sink` interface (`sink.go`) and the NDJSON `FileSink` (`filesink.go`) exist; batching, env config, the CLI and the Kafka/BigQuery sinks don't yet. It's a git repo (branch `main`); there's no CI. Lint config is `.golangci.yml` (golangci-lint v2). Keep this file in sync as those are added.
 
 ## Build / test / check
 Use the `Makefile` targets from the module root rather than calling the tools directly. When you add a new step, add a target for it as well, with a `## description` comment so that it appears in `make help`. Running `make` with no target lists all targets.
