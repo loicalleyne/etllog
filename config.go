@@ -26,6 +26,10 @@ const (
 	EnvKafkaSASLMechanism = "ETLLOG_KAFKA_SASL_MECHANISM" // plain | scram-sha-256 | scram-sha-512
 	EnvKafkaSASLUsername  = "ETLLOG_KAFKA_SASL_USERNAME"
 	EnvKafkaSASLPassword  = "ETLLOG_KAFKA_SASL_PASSWORD" //nolint:gosec // env var name, not a credential
+
+	EnvBigQueryProject = "ETLLOG_BIGQUERY_PROJECT"
+	EnvBigQueryDataset = "ETLLOG_BIGQUERY_DATASET"
+	EnvBigQueryTable   = "ETLLOG_BIGQUERY_TABLE"
 )
 
 // Sink names accepted in ETLLOG_SINK.
@@ -41,6 +45,7 @@ type Config struct {
 	Sink     string
 	FilePath string
 	Kafka    KafkaConfig
+	BigQuery BigQueryConfig
 	Batch    BatchOptions
 }
 
@@ -67,6 +72,7 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		SASLUsername:  get(EnvKafkaSASLUsername),
 		SASLPassword:  get(EnvKafkaSASLPassword),
 	}
+	c.BigQuery = BigQueryConfig{Project: get(EnvBigQueryProject), Dataset: get(EnvBigQueryDataset), Table: get(EnvBigQueryTable)}
 	for b := range strings.SplitSeq(get(EnvKafkaBrokers), ",") {
 		if b = strings.TrimSpace(b); b != "" {
 			c.Kafka.Brokers = append(c.Kafka.Brokers, b)
@@ -109,6 +115,9 @@ func (c Config) Validate() error {
 			return err
 		}
 	case SinkBigQuery:
+		if err := c.BigQuery.Validate(); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("%s=%q: want %s, %s or %s", EnvSink, c.Sink, SinkFile, SinkKafka, SinkBigQuery)
 	}
@@ -139,8 +148,12 @@ func (c Config) Open(ctx context.Context) (Sink, error) {
 			return nil, err
 		}
 		s = ks
-	default:
-		return nil, fmt.Errorf("etllog: %s sink: %w", c.Sink, errors.ErrUnsupported)
+	case SinkBigQuery:
+		bs, err := NewBigQuerySink(ctx, c.BigQuery)
+		if err != nil {
+			return nil, err
+		}
+		s = bs
 	}
 	if c.Batch.unbatched() {
 		return s, nil

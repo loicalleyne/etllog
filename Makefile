@@ -1,4 +1,4 @@
-.PHONY: help build test fmt fmt-check lint tidy check proto proto-lint
+.PHONY: help build test test-live fmt fmt-check lint tidy check proto proto-lint
 .DEFAULT_GOAL := help
 
 PKG ?= ./...
@@ -12,6 +12,9 @@ build: ## Compile all packages
 
 test: ## Run tests (PKG=./<pkg>/... to narrow; default ./...)
 	go test $(PKG)
+
+test-live: ## Run live-service tests (needs ETLLOG_TEST_BIGQUERY_PROJECT/_DATASET and credentials)
+	go test -tags live -count=1 -run Live $(PKG)
 
 fmt: ## Format code with gofumpt
 	gofumpt -w .

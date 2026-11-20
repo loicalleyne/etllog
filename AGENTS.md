@@ -14,7 +14,7 @@ Requirements:
 - **12-factor:** all configuration comes from environment variables. CLI flags may override env vars but must not be required. There are no config files the app needs to run and no hard-coded endpoints or credentials. Write diagnostics to stderr; stdout is reserved for CLI output.
 
 ## Status
-The project is at the scaffolding stage: `go.mod`, the `Makefile`, the proto schema (`proto/etllog/v1/jobrun.proto` → `etllogpb/`) `ValidateJobName`, the `Sink` interface (`sink.go`) and the NDJSON `FileSink` (`filesink.go`) and the `Batcher` wrapper (`batch.go`), env config (`config.go`, `ETLLOG_*` vars) and the CLI (`cmd/etllog`) exist; the Kafka/BigQuery sinks don't yet. It's a git repo (branch `main`); there's no CI. Lint config is `.golangci.yml` (golangci-lint v2). Keep this file in sync as those are added.
+The project is at the scaffolding stage: `go.mod`, the `Makefile`, the proto schema (`proto/etllog/v1/jobrun.proto` → `etllogpb/`) `ValidateJobName`, the `Sink` interface (`sink.go`) and the NDJSON `FileSink` (`filesink.go`) and the `Batcher` wrapper (`batch.go`), env config (`config.go`, `ETLLOG_*` vars), the CLI (`cmd/etllog`), the Kafka sink (`kafkasink.go`, franz-go) and the BigQuery sink (`bqsink.go`, Storage Write API default stream) exist. It's a git repo (branch `main`); there's no CI. Lint config is `.golangci.yml` (golangci-lint v2). Keep this file in sync as those are added.
 
 ## Build / test / check
 Use the `Makefile` targets from the module root rather than calling the tools directly. When you add a new step, add a target for it as well, with a `## description` comment so that it appears in `make help`. Running `make` with no target lists all targets.
@@ -28,5 +28,6 @@ Use the `Makefile` targets from the module root rather than calling the tools di
 - The library is the core. The CLI (under `cmd/`) is a thin wrapper over the public library API and must not contain its own logic for sinks, batching or the schema.
 - Every destination implements one shared sink interface. Batching wraps that interface; it isn't reimplemented inside each sink, so batching behaves the same for every destination.
 - Sinks that hold buffers must flush on `Close` and on context cancellation, so that a short-lived CLI invocation never drops records.
-- Unit tests must not need real BigQuery or Kafka. Put live-service tests behind a build tag or an env-var guard.
+- Unit tests must not need real BigQuery or Kafka. Kafka tests use the in-process `kfake` cluster; BigQuery unit tests fake the `appender` interface. Live tests go in files tagged `//go:build live` and run with `make test-live`.
+- The BigQuery columns are derived from the proto (`BigQuerySchema`): enums are written as their value names (STRING), Timestamps as TIMESTAMP, all columns NULLABLE. A new proto field type needs a mapping in `bqProtoType`, or `TestBigQuerySchemaFromProto` fails.
 - Sibling directories in `../` (`bufarrowlib`, `duckflake`, `gcs_csv2pq`, `snowflake`) are separate modules. Don't import them through relative paths or edit them from here.

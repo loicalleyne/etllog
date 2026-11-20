@@ -70,6 +70,9 @@ Environment (flags override):
   ETLLOG_KAFKA_SASL_MECHANISM  kafka sink: plain | scram-sha-256 | scram-sha-512
   ETLLOG_KAFKA_SASL_USERNAME   kafka sink: SASL username
   ETLLOG_KAFKA_SASL_PASSWORD   kafka sink: SASL password
+  ETLLOG_BIGQUERY_PROJECT      bigquery sink: project (credentials: Application Default Credentials)
+  ETLLOG_BIGQUERY_DATASET      bigquery sink: dataset
+  ETLLOG_BIGQUERY_TABLE        bigquery sink: table
   ETLLOG_BATCH_MAX_RECORDS     flush after this many records (0 = off)
   ETLLOG_BATCH_MAX_BYTES       flush at this many encoded bytes (0 = off)
   ETLLOG_BATCH_FLUSH_INTERVAL  flush after this long, e.g. 5s (0 = off)

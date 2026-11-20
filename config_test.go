@@ -2,7 +2,6 @@ package etllog
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -49,18 +48,6 @@ func TestConfigFromEnvErrors(t *testing.T) {
 	} {
 		if _, err := ConfigFromEnv(env(m)); err == nil {
 			t.Errorf("%s: expected error", name)
-		}
-	}
-}
-
-func TestConfigNotYetImplementedSinks(t *testing.T) {
-	for _, s := range []string{"bigquery"} {
-		c, err := ConfigFromEnv(env(map[string]string{"ETLLOG_SINK": s}))
-		if err != nil {
-			t.Fatalf("%s: config should parse, got %v", s, err)
-		}
-		if _, err := c.Open(context.Background()); !errors.Is(err, errors.ErrUnsupported) {
-			t.Fatalf("%s: Open got %v, want ErrUnsupported", s, err)
 		}
 	}
 }
