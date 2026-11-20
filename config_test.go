@@ -208,3 +208,14 @@ func TestConfigFromEnvTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTime(t *testing.T) {
+	got, err := ParseTime("-started-at", "2026-11-20T10:00:00.5+01:00")
+	if err != nil || !got.AsTime().Equal(time.Date(2026, 11, 20, 9, 0, 0, 5e8, time.UTC)) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if _, err := ParseTime("-started-at", "2026-11-20 10:00"); err == nil ||
+		!strings.Contains(err.Error(), `-started-at="2026-11-20 10:00"`) || !strings.Contains(err.Error(), "RFC 3339") {
+		t.Fatalf("want error naming the source and format, got %v", err)
+	}
+}

@@ -79,11 +79,11 @@ func (f *fakeAppender) close() error { f.closed = true; return nil }
 
 func newTestBQSink(t *testing.T, fa *fakeAppender) *BigQuerySink {
 	t.Helper()
-	s, err := newBigQuerySink(fa)
+	desc, err := bqRowDescriptor()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return &BigQuerySink{app: fa, rowDesc: desc}
 }
 
 func TestBigQuerySinkEncodesRows(t *testing.T) {

@@ -220,7 +220,7 @@ The main API:
 - `NewFileSink`, `NewKafkaSink`, `NewBigQuerySink`: build a destination directly, without env config.
 - `NewBatcher(ctx, sink, BatchOptions{...})`: adds batching (by count, bytes or interval) and retries to any sink. Cancelling `ctx` flushes and closes it.
 - `ConfigFromEnv`, `Config.Open`: build the sink from the environment.
-- `ApplyDefaults`, `ValidateRecord`, `ValidateJobName`, `ParseStatus`, `ParseSystemType`: helpers for building records.
+- `ApplyDefaults`, `ValidateRecord`, `ValidateJobName`, `ParseStatus`, `ParseSystemType`, `ParseTime`: helpers for building records.
 - `BigQuerySchema`: the table schema for the BigQuery sink.
 
 ## Schema

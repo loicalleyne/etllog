@@ -247,15 +247,7 @@ func NewBigQuerySink(ctx context.Context, c BigQueryConfig) (*BigQuerySink, erro
 		_ = client.Close()
 		return nil, fmt.Errorf("etllog: bigquery sink: open stream: %w", err)
 	}
-	return newBigQuerySink(&managedAppender{client: client, stream: stream})
-}
-
-func newBigQuerySink(a appender) (*BigQuerySink, error) {
-	desc, err := bqRowDescriptor()
-	if err != nil {
-		return nil, err
-	}
-	return &BigQuerySink{app: a, rowDesc: desc}, nil
+	return &BigQuerySink{app: &managedAppender{client: client, stream: stream}, rowDesc: desc}, nil
 }
 
 // Write appends recs in one request. If BigQuery rejects some rows, nothing

@@ -207,15 +207,12 @@ Flags:
 	return exitOK
 }
 
+// parseTime parses flag -name, returning def when it wasn't given.
 func parseTime(name, v string, def *timestamppb.Timestamp) (*timestamppb.Timestamp, error) {
 	if v == "" {
 		return def, nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, v)
-	if err != nil {
-		return nil, fmt.Errorf("-%s=%q: want RFC 3339, e.g. 2026-11-20T10:00:00Z", name, v)
-	}
-	return timestamppb.New(t), nil
+	return etllog.ParseTime("-"+name, v)
 }
 
 // readNDJSON parses and validates every line before anything is written,

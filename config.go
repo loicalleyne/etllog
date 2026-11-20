@@ -200,11 +200,11 @@ const DefaultTimeout = 30 * time.Second
 func ApplyDefaults(r *etllogpb.JobRun, lookup func(string) (string, bool)) error {
 	if r.GetStartedAt() == nil {
 		if v, ok := lookup(EnvStartedAt); ok && v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
+			t, err := ParseTime(EnvStartedAt, v)
 			if err != nil {
-				return fmt.Errorf("etllog: %s=%q: want RFC 3339, e.g. 2026-11-20T10:00:00Z", EnvStartedAt, v)
+				return err
 			}
-			r.StartedAt = timestamppb.New(t)
+			r.StartedAt = t
 		}
 	}
 	if r.GetExecutionEnvironment() == "" {
@@ -213,6 +213,16 @@ func ApplyDefaults(r *etllogpb.JobRun, lookup func(string) (string, bool)) error
 		}
 	}
 	return nil
+}
+
+// ParseTime parses an RFC 3339 time, as used by the CLI flags and
+// ETLLOG_STARTED_AT. name (a flag or env var) is quoted in the error.
+func ParseTime(name, v string) (*timestamppb.Timestamp, error) {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, fmt.Errorf("etllog: %s=%q: want RFC 3339, e.g. 2026-11-20T10:00:00Z", name, v)
+	}
+	return timestamppb.New(t), nil
 }
 
 // ParseStatus accepts "success" or "STATUS_SUCCESS", in any case.
