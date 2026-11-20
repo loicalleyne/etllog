@@ -1,0 +1,241 @@
+# etllog
+
+Standardized logging for ETL jobs. Every job run produces one `JobRun` record, with the same schema everywhere, sent to a central destination:
+
+- a **file** (NDJSON),
+- a **Kafka** topic,
+- a **BigQuery** table.
+
+It comes in two forms:
+
+- a **Go library** for Go pipelines;
+- a **CLI** (`etllog`) for shell, Python, or any other script-based pipeline.
+
+All configuration comes from environment variables ([12-factor](https://12factor.net/config)). No config file is needed.
+
+## Install
+
+```sh
+go install github.com/loicalleyne/etllog/cmd/etllog@latest   # CLI
+go get github.com/loicalleyne/etllog                          # library
+```
+
+## Quick start (CLI)
+
+```sh
+export ETLLOG_SINK=file
+export ETLLOG_FILE_PATH=/var/log/etl/runs.ndjson
+
+# At the start of the job: remember when it began.
+export ETLLOG_STARTED_AT=$(etllog now)
+
+# ... run the job ...
+
+# At the end: write the record.
+etllog -job-name sales.pg_to_bq.orders -status success \
+  -source-type postgresql -source-uri public.orders \
+  -dest-type bigquery -dest-uri myproject.sales.orders \
+  -rows-affected 42000 -tag Control
+```
+
+Resulting line:
+
+```json
+{"jobName":"sales.pg_to_bq.orders","sourceType":"SYSTEM_TYPE_POSTGRESQL","sourceUri":"public.orders","destType":"SYSTEM_TYPE_BIGQUERY","destUri":"myproject.sales.orders","executionEnvironment":"etl-worker-3","startedAt":"2026-11-20T10:00:00Z","endedAt":"2026-11-20T10:05:12Z","status":"STATUS_SUCCESS","rowsAffected":"42000","tags":["Control"]}
+```
+
+A failing job in a shell script:
+
+```sh
+if ! ./load.sh; then
+  etllog -job-name sales.pg_to_bq.orders -status error -message "load.sh exited $?"
+fi
+```
+
+### Several records at once
+
+`-stdin` reads NDJSON `JobRun` objects, one per line. Field names may be camelCase or snake_case, as in protojson. **Every line is validated before anything is written**, so bad input never produces a partial log.
+
+```sh
+etllog -stdin < runs.ndjson
+```
+
+### Automatic fields
+
+When a field is not given explicitly:
+
+| Field                   | Default                           |
+|-------------------------|-----------------------------------|
+| `ended_at`              | now (CLI only)                    |
+| `started_at`            | `$ETLLOG_STARTED_AT`, if set      |
+| `execution_environment` | the machine's hostname            |
+
+### Flags
+
+| Flag | Meaning |
+|------|---------|
+| `-job-name` | **Required.** Lowercase dot-separated name, e.g. `sales.pg_to_bq.orders` (`[a-z0-9_-]` segments, max 128 bytes) |
+| `-status` | **Required.** `success`, `error` (job crashed), `fail` (data rejected), `skip` |
+| `-source-type`, `-dest-type` | `postgresql`, `kafka`, `gcs`, `snowflake`, `bigquery`, `file` |
+| `-source-uri`, `-dest-uri` | e.g. `public.orders`, `gs://bucket/path`, `project.dataset.table` |
+| `-started-at`, `-ended-at` | RFC 3339 timestamps |
+| `-rows-affected`, `-bytes-moved` | Counts. They are omitted (NULL) unless passed. |
+| `-message` | Free text or JSON |
+| `-tag` | Repeatable |
+| `-service-account`, `-execution-environment` | Where and as whom the job ran |
+| `-sink`, `-file-path` | Override `ETLLOG_SINK` / `ETLLOG_FILE_PATH` |
+| `-stdin` | Read NDJSON records instead of record flags |
+
+Run `etllog -h` for the full list.
+
+`etllog now` prints the current time in RFC 3339 to stdout. Every other kind of output goes to stderr: stdout is reserved for command output.
+
+**Exit status:** `0` ok, `1` the destination failed, `2` bad usage or invalid input.
+
+The CLI flushes on SIGINT/SIGTERM. The final flush is bounded by `ETLLOG_CLOSE_TIMEOUT`.
+
+## Configuration
+
+| Variable | Description |
+|----------|-------------|
+| `ETLLOG_SINK` | **Required.** `file`, `kafka` or `bigquery` |
+| `ETLLOG_STARTED_AT` | Default `started_at` (RFC 3339) |
+| `ETLLOG_CLOSE_TIMEOUT` | Maximum time for the final flush (default `30s`) |
+| **File** | |
+| `ETLLOG_FILE_PATH` | File to append to. It is created if missing, but its directory must exist. |
+| **Kafka** | |
+| `ETLLOG_KAFKA_BROKERS` | Comma-separated `host:port` |
+| `ETLLOG_KAFKA_TOPIC` | Topic |
+| `ETLLOG_KAFKA_TLS` | `true` to connect over TLS (system CAs) |
+| `ETLLOG_KAFKA_SASL_MECHANISM` | `plain`, `scram-sha-256` or `scram-sha-512` |
+| `ETLLOG_KAFKA_SASL_USERNAME`, `ETLLOG_KAFKA_SASL_PASSWORD` | SASL credentials |
+| **BigQuery** | |
+| `ETLLOG_BIGQUERY_PROJECT`, `ETLLOG_BIGQUERY_DATASET`, `ETLLOG_BIGQUERY_TABLE` | Target table |
+| **Batching and retries** (all optional) | |
+| `ETLLOG_BATCH_MAX_RECORDS` | Flush after this many records |
+| `ETLLOG_BATCH_MAX_BYTES` | Flush at this many encoded bytes |
+| `ETLLOG_BATCH_FLUSH_INTERVAL` | Flush after this long, e.g. `5s` |
+| `ETLLOG_BATCH_MAX_RETRIES` | Retry a failed write this many times (default `0`) |
+| `ETLLOG_BATCH_RETRY_BACKOFF` | First retry delay, doubling each time (default `500ms`) |
+| `ETLLOG_BATCH_RETRY_MAX_BACKOFF` | Maximum retry delay (default `30s`) |
+
+With no batch limits set, each record is sent immediately. Retries work with or without batching.
+
+## Destinations
+
+### File
+
+The file holds one protojson object per line, appended. Each write is fsynced before it returns, so a successful write survives a machine crash. Concurrent writers never interleave lines.
+
+### Kafka
+
+There is one message per record:
+- the **value** is the record as protojson, the same format as the file sink;
+- the **key** is `job_name`, so all runs of one job land, in order, on one partition.
+
+`Write` returns once the brokers have acknowledged the messages. Connection and authentication errors appear on the first write.
+
+### BigQuery
+
+Rows are written with the [Storage Write API](https://cloud.google.com/bigquery/docs/write-api) default stream, so they are visible immediately. Credentials come from [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `GOOGLE_APPLICATION_CREDENTIALS`, `gcloud auth application-default login`, or the metadata server.
+
+**Create the table first.** Its schema comes from the proto and is available as `etllog.BigQuerySchema()`:
+
+| Column | Type |
+|--------|------|
+| `job_name`, `source_uri`, `dest_uri`, `service_account`, `execution_environment`, `message` | STRING |
+| `source_type`, `dest_type`, `status` | STRING (enum name, e.g. `STATUS_FAIL`) |
+| `started_at`, `ended_at` | TIMESTAMP |
+| `rows_affected`, `bytes_moved` | INTEGER |
+| `tags` | STRING, REPEATED |
+
+All columns are NULLABLE. Unset values, including empty strings and unspecified enums, are written as NULL.
+
+If BigQuery rejects specific rows, the error is a `*etllog.WriteError` that names them. The rejected rows are dropped. With retries enabled, the rest of the batch is sent again.
+
+> Delivery is at-least-once for Kafka and BigQuery: a retried write may produce a duplicate. Deduplicate on `job_name` + `started_at` + `ended_at` if needed.
+
+## Library
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/loicalleyne/etllog"
+	"github.com/loicalleyne/etllog/etllogpb"
+)
+
+func main() {
+	ctx := context.Background()
+	start := time.Now()
+
+	cfg, err := etllog.ConfigFromEnv(os.LookupEnv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	sink, err := cfg.Open(ctx) // wrapped in a Batcher if batching/retries are configured
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), cfg.CloseTimeout)
+		defer cancel()
+		if err := sink.Close(closeCtx); err != nil { // flushes buffered records
+			log.Print(err)
+		}
+	}()
+
+	// ... run the job ...
+
+	rows := int64(42000)
+	rec := &etllogpb.JobRun{
+		JobName:      "sales.pg_to_bq.orders",
+		Status:       etllogpb.Status_STATUS_SUCCESS,
+		StartedAt:    timestamppb.New(start),
+		EndedAt:      timestamppb.Now(),
+		RowsAffected: &rows,
+	}
+	if err := etllog.ApplyDefaults(rec, os.LookupEnv); err != nil { // hostname, ETLLOG_STARTED_AT
+		log.Fatal(err)
+	}
+	if err := etllog.ValidateRecord(rec); err != nil {
+		log.Fatal(err)
+	}
+	if err := sink.Write(ctx, rec); err != nil {
+		log.Print(err)
+	}
+}
+```
+
+The main API:
+
+- `Sink`: the interface every destination implements, `Write(ctx, recs...)` and `Close(ctx)`. After `Close`, writes return `ErrClosed`.
+- `NewFileSink`, `NewKafkaSink`, `NewBigQuerySink`: build a destination directly, without env config.
+- `NewBatcher(ctx, sink, BatchOptions{...})`: adds batching (by count, bytes or interval) and retries to any sink. Cancelling `ctx` flushes and closes it.
+- `ConfigFromEnv`, `Config.Open`: build the sink from the environment.
+- `ApplyDefaults`, `ValidateRecord`, `ValidateJobName`, `ParseStatus`, `ParseSystemType`: helpers for building records.
+- `BigQuerySchema`: the table schema for the BigQuery sink.
+
+## Schema
+
+The schema is defined once, in [`proto/etllog/v1/jobrun.proto`](proto/etllog/v1/jobrun.proto). Go types are generated into `etllogpb/`. Other languages can generate their own types from the same file to produce compatible records, or use the CLI.
+
+## Development
+
+```sh
+make            # list targets
+make build
+make test       # PKG=./<pkg>/... to narrow
+make check      # gofumpt check, buf lint, golangci-lint, tests: run before committing
+make proto      # after editing the .proto: lint + regenerate etllogpb/
+make test-live  # live BigQuery test, needs ETLLOG_TEST_BIGQUERY_PROJECT / _DATASET
+```
+
+Unit tests need no external services. Kafka tests run against an in-process fake cluster (`kfake`). See [AGENTS.md](AGENTS.md) for conventions.
