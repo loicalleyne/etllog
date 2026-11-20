@@ -171,3 +171,36 @@ func TestFileSinkConcurrentWrites(t *testing.T) {
 		t.Fatalf("got %d records, want %d", len(got), 2*n)
 	}
 }
+
+// countingFile wraps the sink's file and counts Sync calls.
+type countingFile struct {
+	syncFile
+	syncs   int
+	syncErr error
+}
+
+func (c *countingFile) Sync() error {
+	c.syncs++
+	if c.syncErr != nil {
+		return c.syncErr
+	}
+	return c.syncFile.Sync()
+}
+
+func TestFileSinkSyncsEveryWrite(t *testing.T) {
+	s, err := NewFileSink(filepath.Join(t.TempDir(), "log.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := &countingFile{syncFile: s.f}
+	s.f = cf
+	mustWrite(t, s, rec("a.one"))
+	mustWrite(t, s, rec("a.two"), rec("a.three"))
+	if cf.syncs != 2 {
+		t.Fatalf("got %d syncs after 2 writes, want 2", cf.syncs)
+	}
+	cf.syncErr = errors.New("disk gone")
+	if err := s.Write(context.Background(), rec("a.four")); !errors.Is(err, cf.syncErr) {
+		t.Fatalf("sync error not returned: %v", err)
+	}
+}

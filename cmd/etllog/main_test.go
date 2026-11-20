@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -154,5 +155,76 @@ func TestCLISinkFailure(t *testing.T) {
 		"-job-name", "a.b", "-status", "success")
 	if code != exitFailure || stderr == "" {
 		t.Fatalf("exit %d stderr %q", code, stderr)
+	}
+}
+
+func TestCLIStartedAtAndHostFromEnv(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
+	}
+	path := filepath.Join(t.TempDir(), "log.ndjson")
+	env := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path, "ETLLOG_STARTED_AT": "2026-11-20T10:00:00Z"}
+	if code, _, stderr := runCLI(t, env, "", "-job-name", "a.b", "-status", "success"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	// Flags win over the defaults.
+	if code, _, stderr := runCLI(t, env, "", "-job-name", "a.b", "-status", "success",
+		"-started-at", "2026-11-20T11:00:00Z", "-execution-environment", "ECS"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got := readRecords(t, path)
+	if got[0].GetStartedAt().AsTime().Hour() != 10 || got[0].GetExecutionEnvironment() != host {
+		t.Errorf("defaults not applied: %v", got[0])
+	}
+	if got[1].GetStartedAt().AsTime().Hour() != 11 || got[1].GetExecutionEnvironment() != "ECS" {
+		t.Errorf("flags should win: %v", got[1])
+	}
+}
+
+func TestCLIStdinGetsDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.ndjson")
+	env := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path, "ETLLOG_STARTED_AT": "2026-11-20T10:00:00Z"}
+	in := `{"jobName":"a.one","status":"STATUS_SUCCESS"}` + "\n" + `{"jobName":"a.two","status":"STATUS_SUCCESS","startedAt":"2026-11-20T11:00:00Z"}` + "\n"
+	if code, _, stderr := runCLI(t, env, in, "-stdin"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got := readRecords(t, path)
+	if got[0].GetStartedAt().AsTime().Hour() != 10 || got[1].GetStartedAt().AsTime().Hour() != 11 || got[0].GetExecutionEnvironment() == "" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestCLIBadStartedAtEnv(t *testing.T) {
+	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": filepath.Join(t.TempDir(), "x"), "ETLLOG_STARTED_AT": "yesterday"}, "",
+		"-job-name", "a.b", "-status", "success")
+	if code != 2 || !strings.Contains(stderr, "ETLLOG_STARTED_AT") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestCLINow(t *testing.T) {
+	before := time.Now().Truncate(time.Second)
+	code, stdout, stderr := runCLI(t, nil, "", "now")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(stdout))
+	if err != nil || !strings.HasSuffix(stdout, "\n") {
+		t.Fatalf("stdout %q: %v", stdout, err)
+	}
+	if ts.Before(before) || ts.After(time.Now()) {
+		t.Fatalf("now printed %v", ts)
+	}
+	if code, _, _ := runCLI(t, nil, "", "now", "extra"); code != 2 {
+		t.Errorf("now with args: exit %d, want 2", code)
+	}
+}
+
+func TestCLICloseTimeoutEnvValidated(t *testing.T) {
+	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": filepath.Join(t.TempDir(), "x"), "ETLLOG_CLOSE_TIMEOUT": "0s"}, "",
+		"-job-name", "a.b", "-status", "success")
+	if code != 2 || !strings.Contains(stderr, "ETLLOG_CLOSE_TIMEOUT") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 }

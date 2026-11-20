@@ -29,9 +29,6 @@ const (
 	exitUsage   = 2 // bad flags, env or input
 )
 
-// closeTimeout bounds the final flush so a dead destination can't hang a pipeline.
-const closeTimeout = 30 * time.Second
-
 func main() {
 	os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
 }
@@ -41,7 +38,15 @@ type tags []string
 func (t *tags) String() string     { return strings.Join(*t, ",") }
 func (t *tags) Set(v string) error { *t = append(*t, v); return nil }
 
-func run(args []string, lookup func(string) (string, bool), stdin io.Reader, _ io.Writer, stderr io.Writer) int {
+func run(args []string, lookup func(string) (string, bool), stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "now" {
+		if len(args) > 1 {
+			fmt.Fprintln(stderr, "etllog: now takes no arguments")
+			return exitUsage
+		}
+		fmt.Fprintln(stdout, time.Now().Format(time.RFC3339Nano))
+		return exitOK
+	}
 	fs := flag.NewFlagSet("etllog", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
@@ -49,8 +54,8 @@ func run(args []string, lookup func(string) (string, bool), stdin io.Reader, _ i
 		useStdin                         = fs.Bool("stdin", false, "read NDJSON JobRun records from stdin instead of record flags")
 		jobName, status, message         = fs.String("job-name", "", "job name, e.g. sales.pg_to_bq.orders (required)"), fs.String("status", "", "success|error|fail|skip (required)"), fs.String("message", "", "free text or JSON")
 		srcType, srcURI, dstType, dstURI = fs.String("source-type", "", "postgresql|kafka|gcs|snowflake|bigquery|file"), fs.String("source-uri", "", "source location"), fs.String("dest-type", "", "same values as -source-type"), fs.String("dest-uri", "", "destination location")
-		serviceAccount, execEnv          = fs.String("service-account", "", "service account the job ran as"), fs.String("execution-environment", "", "e.g. Cloud Run, ECS")
-		startedAt, endedAt               = fs.String("started-at", "", "RFC 3339 start time"), fs.String("ended-at", "", "RFC 3339 end time (default: now)")
+		serviceAccount, execEnv          = fs.String("service-account", "", "service account the job ran as"), fs.String("execution-environment", "", "e.g. Cloud Run, ECS (default: hostname)")
+		startedAt, endedAt               = fs.String("started-at", "", "RFC 3339 start time (default: $ETLLOG_STARTED_AT)"), fs.String("ended-at", "", "RFC 3339 end time (default: now)")
 		rowsAffected, bytesMoved         = fs.Int64("rows-affected", 0, "rows affected (omitted unless set)"), fs.Int64("bytes-moved", 0, "bytes moved (omitted unless set)")
 		recTags                          tags
 	)
@@ -58,11 +63,15 @@ func run(args []string, lookup func(string) (string, bool), stdin io.Reader, _ i
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `Usage: etllog [flags]
        etllog -stdin < records.ndjson
+       etllog now    print the current time (RFC 3339), for ETLLOG_STARTED_AT
 
 Writes one JobRun log record (from flags) or many (NDJSON on stdin).
 
 Environment (flags override):
   ETLLOG_SINK                  file | kafka | bigquery (required)
+  ETLLOG_STARTED_AT            default started_at; set it at job start with
+                               export ETLLOG_STARTED_AT=$(etllog now)
+  ETLLOG_CLOSE_TIMEOUT         max time for the final flush (default 30s)
   ETLLOG_FILE_PATH             file sink: path to append to
   ETLLOG_KAFKA_BROKERS         kafka sink: comma-separated host:port
   ETLLOG_KAFKA_TOPIC           kafka sink: topic
@@ -79,6 +88,8 @@ Environment (flags override):
   ETLLOG_BATCH_MAX_RETRIES     retry a failed write this many times (0 = off)
   ETLLOG_BATCH_RETRY_BACKOFF   first retry delay, doubling each time (default 500ms)
   ETLLOG_BATCH_RETRY_MAX_BACKOFF  retry delay cap (default 30s)
+
+execution_environment defaults to this machine's hostname.
 
 Exit status: 0 ok, 1 sink failed, 2 bad usage or input.
 
@@ -167,6 +178,11 @@ Flags:
 		}
 		recs = []*etllogpb.JobRun{r}
 	}
+	for _, r := range recs {
+		if err := etllog.ApplyDefaults(r, lookup); err != nil {
+			return usage("%v", err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -176,7 +192,7 @@ Flags:
 		return exitFailure
 	}
 	werr := s.Write(ctx, recs...)
-	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.CloseTimeout)
 	defer cancel()
 	if err := errors.Join(werr, s.Close(closeCtx)); err != nil {
 		fmt.Fprintf(stderr, "etllog: %s\n", strings.ReplaceAll(err.Error(), "etllog: ", ""))

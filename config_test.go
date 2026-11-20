@@ -2,10 +2,13 @@ package etllog
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/loicalleyne/etllog/etllogpb"
 )
@@ -147,5 +150,61 @@ func TestConfigOpenWrapsWhenOnlyRetriesSet(t *testing.T) {
 	defer s.Close(context.Background())
 	if _, ok := s.(*Batcher); !ok {
 		t.Fatalf("got %T, want *Batcher", s)
+	}
+}
+
+func TestApplyDefaults(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
+	}
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	lookup := env(map[string]string{"ETLLOG_STARTED_AT": start.Format(time.RFC3339)})
+
+	r := &etllogpb.JobRun{JobName: "a.b"}
+	if err := ApplyDefaults(r, lookup); err != nil {
+		t.Fatal(err)
+	}
+	if !r.GetStartedAt().AsTime().Equal(start) || r.GetExecutionEnvironment() != host {
+		t.Fatalf("defaults not applied: %v", r)
+	}
+
+	// Values already set win.
+	other := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	r = &etllogpb.JobRun{StartedAt: timestamppb.New(other), ExecutionEnvironment: "Cloud Run"}
+	if err := ApplyDefaults(r, lookup); err != nil {
+		t.Fatal(err)
+	}
+	if !r.GetStartedAt().AsTime().Equal(other) || r.GetExecutionEnvironment() != "Cloud Run" {
+		t.Fatalf("set values overwritten: %v", r)
+	}
+
+	// No env: started_at stays unset.
+	r = &etllogpb.JobRun{}
+	if err := ApplyDefaults(r, env(nil)); err != nil || r.GetStartedAt() != nil {
+		t.Fatalf("got %v, %v", r, err)
+	}
+
+	if err := ApplyDefaults(&etllogpb.JobRun{}, env(map[string]string{"ETLLOG_STARTED_AT": "yesterday"})); err == nil ||
+		!strings.Contains(err.Error(), "ETLLOG_STARTED_AT") {
+		t.Fatalf("want bad ETLLOG_STARTED_AT error, got %v", err)
+	}
+}
+
+func TestConfigFromEnvCloseTimeout(t *testing.T) {
+	base := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x"}
+	c, err := ConfigFromEnv(env(base))
+	if err != nil || c.CloseTimeout != DefaultCloseTimeout {
+		t.Fatalf("default: got %v, %v", c.CloseTimeout, err)
+	}
+	base["ETLLOG_CLOSE_TIMEOUT"] = "2m"
+	if c, err = ConfigFromEnv(env(base)); err != nil || c.CloseTimeout != 2*time.Minute {
+		t.Fatalf("got %v, %v", c.CloseTimeout, err)
+	}
+	for _, v := range []string{"0s", "-1s", "soon"} {
+		base["ETLLOG_CLOSE_TIMEOUT"] = v
+		if _, err := ConfigFromEnv(env(base)); err == nil {
+			t.Errorf("%s: expected error", v)
+		}
 	}
 }

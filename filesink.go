@@ -16,8 +16,15 @@ import (
 // FileSink appends records to a file as NDJSON: one protojson object per line.
 type FileSink struct {
 	mu     sync.Mutex
-	f      *os.File
+	f      syncFile
 	closed bool
+}
+
+// syncFile is the part of *os.File the sink uses; tests wrap it.
+type syncFile interface {
+	Write(p []byte) (int, error)
+	Sync() error
+	Close() error
 }
 
 var ndjson = protojson.MarshalOptions{} // compact; never emits newlines
@@ -35,8 +42,9 @@ func NewFileSink(path string) (*FileSink, error) {
 	return &FileSink{f: f}, nil
 }
 
-// Write encodes all recs and appends them in a single write call, so
-// concurrent writers never interleave lines. Nothing is written if any
+// Write encodes all recs, appends them in a single write call (so
+// concurrent writers never interleave lines) and fsyncs before returning,
+// so a returned nil means the records survive a machine crash. Nothing is written if any
 // record fails to encode or ctx is already done.
 func (s *FileSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	if err := ctx.Err(); err != nil {
@@ -62,11 +70,14 @@ func (s *FileSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	if _, err := s.f.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("etllog: write file sink: %w", err)
 	}
+	if err := s.f.Sync(); err != nil {
+		return fmt.Errorf("etllog: sync file sink: %w", err)
+	}
 	return nil
 }
 
-// Close syncs and closes the file. Records are written unbuffered, so there
-// is nothing else to flush.
+// Close closes the file. Every Write already synced, so there is nothing
+// left to flush.
 func (s *FileSink) Close(_ context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -74,5 +85,5 @@ func (s *FileSink) Close(_ context.Context) error {
 		return nil
 	}
 	s.closed = true
-	return errors.Join(s.f.Sync(), s.f.Close())
+	return s.f.Close()
 }

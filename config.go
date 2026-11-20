@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/loicalleyne/etllog/etllogpb"
 )
@@ -31,6 +34,9 @@ const (
 	EnvKafkaSASLUsername  = "ETLLOG_KAFKA_SASL_USERNAME"
 	EnvKafkaSASLPassword  = "ETLLOG_KAFKA_SASL_PASSWORD" //nolint:gosec // env var name, not a credential
 
+	EnvCloseTimeout = "ETLLOG_CLOSE_TIMEOUT" // Go duration > 0, bounds the final flush (default 30s)
+	EnvStartedAt    = "ETLLOG_STARTED_AT"    // RFC 3339; default started_at, see ApplyDefaults
+
 	EnvBigQueryProject = "ETLLOG_BIGQUERY_PROJECT"
 	EnvBigQueryDataset = "ETLLOG_BIGQUERY_DATASET"
 	EnvBigQueryTable   = "ETLLOG_BIGQUERY_TABLE"
@@ -50,7 +56,9 @@ type Config struct {
 	FilePath string
 	Kafka    KafkaConfig
 	BigQuery BigQueryConfig
-	Batch    BatchOptions
+	// CloseTimeout bounds the final flush and Close in the CLI.
+	CloseTimeout time.Duration
+	Batch        BatchOptions
 }
 
 // ConfigFromEnv reads configuration with lookup, normally os.LookupEnv.
@@ -100,6 +108,14 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 			}
 			*dst = d
 		}
+	}
+	c.CloseTimeout = DefaultCloseTimeout
+	if v := get(EnvCloseTimeout); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("%s=%q: want a positive duration such as 30s", EnvCloseTimeout, v))
+		}
+		c.CloseTimeout = d
 	}
 	durVar(EnvBatchFlushInterval, &c.Batch.FlushInterval)
 	durVar(EnvBatchRetryBackoff, &c.Batch.RetryBackoff)
@@ -170,6 +186,33 @@ func (c Config) Open(ctx context.Context) (Sink, error) {
 		return s, nil
 	}
 	return NewBatcher(ctx, s, c.Batch), nil
+}
+
+// DefaultCloseTimeout is Config.CloseTimeout when ETLLOG_CLOSE_TIMEOUT is unset.
+const DefaultCloseTimeout = 30 * time.Second
+
+// ApplyDefaults fills fields the caller left empty:
+//   - started_at from ETLLOG_STARTED_AT (RFC 3339), so a script can record
+//     its start with `export ETLLOG_STARTED_AT=$(etllog now)`;
+//   - execution_environment with the machine's hostname.
+//
+// Fields already set are never changed. lookup is usually os.LookupEnv.
+func ApplyDefaults(r *etllogpb.JobRun, lookup func(string) (string, bool)) error {
+	if r.GetStartedAt() == nil {
+		if v, ok := lookup(EnvStartedAt); ok && v != "" {
+			t, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				return fmt.Errorf("etllog: %s=%q: want RFC 3339, e.g. 2026-11-20T10:00:00Z", EnvStartedAt, v)
+			}
+			r.StartedAt = timestamppb.New(t)
+		}
+	}
+	if r.GetExecutionEnvironment() == "" {
+		if h, err := os.Hostname(); err == nil {
+			r.ExecutionEnvironment = h
+		}
+	}
+	return nil
 }
 
 // ParseStatus accepts "success" or "STATUS_SUCCESS", in any case.
