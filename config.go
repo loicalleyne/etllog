@@ -34,8 +34,8 @@ const (
 	EnvKafkaSASLUsername  = "ETLLOG_KAFKA_SASL_USERNAME"
 	EnvKafkaSASLPassword  = "ETLLOG_KAFKA_SASL_PASSWORD" //nolint:gosec // env var name, not a credential
 
-	EnvCloseTimeout = "ETLLOG_CLOSE_TIMEOUT" // Go duration > 0, bounds the final flush (default 30s)
-	EnvStartedAt    = "ETLLOG_STARTED_AT"    // RFC 3339; default started_at, see ApplyDefaults
+	EnvTimeout   = "ETLLOG_TIMEOUT"    // Go duration > 0, bounds a whole CLI run (default 30s)
+	EnvStartedAt = "ETLLOG_STARTED_AT" // RFC 3339; default started_at, see ApplyDefaults
 
 	EnvBigQueryProject = "ETLLOG_BIGQUERY_PROJECT"
 	EnvBigQueryDataset = "ETLLOG_BIGQUERY_DATASET"
@@ -56,9 +56,9 @@ type Config struct {
 	FilePath string
 	Kafka    KafkaConfig
 	BigQuery BigQueryConfig
-	// CloseTimeout bounds the final flush and Close in the CLI.
-	CloseTimeout time.Duration
-	Batch        BatchOptions
+	// Timeout bounds a whole CLI run: writing, flushing and closing.
+	Timeout time.Duration
+	Batch   BatchOptions
 }
 
 // ConfigFromEnv reads configuration with lookup, normally os.LookupEnv.
@@ -109,13 +109,13 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 			*dst = d
 		}
 	}
-	c.CloseTimeout = DefaultCloseTimeout
-	if v := get(EnvCloseTimeout); v != "" {
+	c.Timeout = DefaultTimeout
+	if v := get(EnvTimeout); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
-			errs = append(errs, fmt.Errorf("%s=%q: want a positive duration such as 30s", EnvCloseTimeout, v))
+			errs = append(errs, fmt.Errorf("%s=%q: want a positive duration such as 30s", EnvTimeout, v))
 		}
-		c.CloseTimeout = d
+		c.Timeout = d
 	}
 	durVar(EnvBatchFlushInterval, &c.Batch.FlushInterval)
 	durVar(EnvBatchRetryBackoff, &c.Batch.RetryBackoff)
@@ -188,8 +188,8 @@ func (c Config) Open(ctx context.Context) (Sink, error) {
 	return NewBatcher(ctx, s, c.Batch), nil
 }
 
-// DefaultCloseTimeout is Config.CloseTimeout when ETLLOG_CLOSE_TIMEOUT is unset.
-const DefaultCloseTimeout = 30 * time.Second
+// DefaultTimeout is Config.Timeout when ETLLOG_TIMEOUT is unset.
+const DefaultTimeout = 30 * time.Second
 
 // ApplyDefaults fills fields the caller left empty:
 //   - started_at from ETLLOG_STARTED_AT (RFC 3339), so a script can record

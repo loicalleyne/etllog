@@ -92,7 +92,7 @@ Run `etllog -h` for the full list.
 
 **Exit status:** `0` ok, `1` the destination failed, `2` bad usage or invalid input.
 
-The CLI flushes on SIGINT/SIGTERM. The final flush is bounded by `ETLLOG_CLOSE_TIMEOUT`.
+The whole run is bounded by `ETLLOG_TIMEOUT`, so a destination that is down makes `etllog` fail rather than hang your pipeline. On SIGINT/SIGTERM it still flushes, within the same deadline. Keep `ETLLOG_BATCH_MAX_RETRIES` × backoff below the timeout, or retries will be cut short.
 
 ## Configuration
 
@@ -100,7 +100,7 @@ The CLI flushes on SIGINT/SIGTERM. The final flush is bounded by `ETLLOG_CLOSE_T
 |----------|-------------|
 | `ETLLOG_SINK` | **Required.** `file`, `kafka` or `bigquery` |
 | `ETLLOG_STARTED_AT` | Default `started_at` (RFC 3339) |
-| `ETLLOG_CLOSE_TIMEOUT` | Maximum time for the final flush (default `30s`) |
+| `ETLLOG_TIMEOUT` | Maximum time for a whole CLI run, including retries and the final flush (default `30s`). When it passes, the CLI exits `1`. |
 | **File** | |
 | `ETLLOG_FILE_PATH` | File to append to. It is created if missing, but its directory must exist. |
 | **Kafka** | |
@@ -185,7 +185,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), cfg.CloseTimeout)
+		closeCtx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 		defer cancel()
 		if err := sink.Close(closeCtx); err != nil { // flushes buffered records
 			log.Print(err)

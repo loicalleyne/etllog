@@ -221,10 +221,33 @@ func TestCLINow(t *testing.T) {
 	}
 }
 
-func TestCLICloseTimeoutEnvValidated(t *testing.T) {
-	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": filepath.Join(t.TempDir(), "x"), "ETLLOG_CLOSE_TIMEOUT": "0s"}, "",
+func TestCLITimeoutEnvValidated(t *testing.T) {
+	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": filepath.Join(t.TempDir(), "x"), "ETLLOG_TIMEOUT": "0s"}, "",
 		"-job-name", "a.b", "-status", "success")
-	if code != 2 || !strings.Contains(stderr, "ETLLOG_CLOSE_TIMEOUT") {
+	if code != 2 || !strings.Contains(stderr, "ETLLOG_TIMEOUT") {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestCLIUnreachableSinkTimesOut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the timeout")
+	}
+	// Nothing listens on port 1: the Kafka client retries until its ctx ends.
+	env := map[string]string{"ETLLOG_SINK": "kafka", "ETLLOG_KAFKA_BROKERS": "127.0.0.1:1", "ETLLOG_KAFKA_TOPIC": "t", "ETLLOG_TIMEOUT": "1s"}
+	done := make(chan int, 1)
+	var stderr string
+	go func() {
+		var code int
+		code, _, stderr = runCLI(t, env, "", "-job-name", "a.b", "-status", "error")
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		if code != exitFailure || !strings.Contains(stderr, "deadline") {
+			t.Fatalf("exit %d, stderr %q", code, stderr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("CLI still running 10s after a 1s timeout")
 	}
 }

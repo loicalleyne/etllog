@@ -54,7 +54,11 @@ func (o BatchOptions) unbatched() bool {
 type Batcher struct {
 	inner Sink
 	opts  BatchOptions
-	ctx   context.Context //nolint:containedctx // lifetime context, used for background flushes
+	// ctx is used for background flushes. It outlives the ctx passed to
+	// NewBatcher (so cancellation can still flush) and is cancelled when a
+	// Close deadline passes, so a stuck flush can't hold the lock forever.
+	ctx    context.Context //nolint:containedctx // lifetime context, used for background flushes
+	cancel context.CancelFunc
 
 	mu       sync.Mutex
 	buf      []*etllogpb.JobRun
@@ -70,7 +74,8 @@ type Batcher struct {
 // inner and rejects further writes, so a cancelled CLI run doesn't drop
 // records. The Batcher owns inner: closing the Batcher closes inner.
 func NewBatcher(ctx context.Context, inner Sink, opts BatchOptions) *Batcher {
-	b := &Batcher{inner: inner, opts: opts, ctx: context.WithoutCancel(ctx)}
+	b := &Batcher{inner: inner, opts: opts}
+	b.ctx, b.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	b.stopCtx = context.AfterFunc(ctx, func() {
 		if err := b.shutdown(b.ctx); err != nil {
 			b.report(err)
@@ -119,9 +124,12 @@ func (b *Batcher) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 
 // Close flushes buffered records and closes the wrapped sink. ctx bounds
 // both. It also returns background flush errors not passed to OnError.
-// Calling Close again is a no-op.
+// Calling Close again is a no-op. When ctx ends, background flushes still in
+// progress are abandoned too, so Close returns close to its deadline.
 func (b *Batcher) Close(ctx context.Context) error {
 	b.stopCtx()
+	defer b.cancel() // closed: no background flush may run any more
+	defer context.AfterFunc(ctx, b.cancel)()
 	err := b.shutdown(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()

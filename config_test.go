@@ -191,18 +191,18 @@ func TestApplyDefaults(t *testing.T) {
 	}
 }
 
-func TestConfigFromEnvCloseTimeout(t *testing.T) {
+func TestConfigFromEnvTimeout(t *testing.T) {
 	base := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x"}
 	c, err := ConfigFromEnv(env(base))
-	if err != nil || c.CloseTimeout != DefaultCloseTimeout {
-		t.Fatalf("default: got %v, %v", c.CloseTimeout, err)
+	if err != nil || c.Timeout != DefaultTimeout {
+		t.Fatalf("default: got %v, %v", c.Timeout, err)
 	}
-	base["ETLLOG_CLOSE_TIMEOUT"] = "2m"
-	if c, err = ConfigFromEnv(env(base)); err != nil || c.CloseTimeout != 2*time.Minute {
-		t.Fatalf("got %v, %v", c.CloseTimeout, err)
+	base["ETLLOG_TIMEOUT"] = "2m"
+	if c, err = ConfigFromEnv(env(base)); err != nil || c.Timeout != 2*time.Minute {
+		t.Fatalf("got %v, %v", c.Timeout, err)
 	}
 	for _, v := range []string{"0s", "-1s", "soon"} {
-		base["ETLLOG_CLOSE_TIMEOUT"] = v
+		base["ETLLOG_TIMEOUT"] = v
 		if _, err := ConfigFromEnv(env(base)); err == nil {
 			t.Errorf("%s: expected error", v)
 		}

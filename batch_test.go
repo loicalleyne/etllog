@@ -420,3 +420,59 @@ func TestBatcherRetriesWhenUnbatched(t *testing.T) {
 		}
 	})
 }
+
+// hangSink blocks every Write until its ctx is done, like a destination
+// that is down and retried forever.
+type hangSink struct{ started chan struct{} }
+
+func (h *hangSink) Write(ctx context.Context, _ ...*etllogpb.JobRun) error {
+	select {
+	case h.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (h *hangSink) Close(context.Context) error { return nil }
+
+// These two use real time: synctest's clock can't advance while Close waits
+// on the Batcher's mutex, which is exactly the situation under test.
+
+// closeWithin closes b with a short deadline and fails if Close overruns it.
+func closeWithin(t *testing.T, b *Batcher) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- b.Close(ctx) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Close error = %v, want the abandoned flush reported", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close still blocked 5s after its 100ms deadline")
+	}
+}
+
+func TestBatcherCloseDeadlineStopsStuckIntervalFlush(t *testing.T) {
+	h := &hangSink{started: make(chan struct{}, 1)}
+	b := NewBatcher(context.Background(), h, BatchOptions{FlushInterval: time.Millisecond})
+	if err := b.Write(context.Background(), rec("a.one")); err != nil {
+		t.Fatal(err)
+	}
+	<-h.started // interval flush is stuck, holding the lock
+	closeWithin(t, b)
+}
+
+func TestBatcherCloseDeadlineStopsStuckCancelFlush(t *testing.T) {
+	h := &hangSink{started: make(chan struct{}, 1)}
+	ctx, cancelRun := context.WithCancel(context.Background())
+	b := NewBatcher(ctx, h, BatchOptions{MaxRecords: 10})
+	if err := b.Write(context.Background(), rec("a.one")); err != nil {
+		t.Fatal(err)
+	}
+	cancelRun()
+	<-h.started // shutdown flush is stuck in the background
+	closeWithin(t, b)
+}

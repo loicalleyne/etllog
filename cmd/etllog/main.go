@@ -71,7 +71,7 @@ Environment (flags override):
   ETLLOG_SINK                  file | kafka | bigquery (required)
   ETLLOG_STARTED_AT            default started_at; set it at job start with
                                export ETLLOG_STARTED_AT=$(etllog now)
-  ETLLOG_CLOSE_TIMEOUT         max time for the final flush (default 30s)
+  ETLLOG_TIMEOUT               max time for the whole run, incl. retries (default 30s)
   ETLLOG_FILE_PATH             file sink: path to append to
   ETLLOG_KAFKA_BROKERS         kafka sink: comma-separated host:port
   ETLLOG_KAFKA_TOPIC           kafka sink: topic
@@ -184,16 +184,22 @@ Flags:
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// One deadline for the whole run, so a destination that is down makes
+	// the CLI fail instead of hanging the pipeline. A signal cancels the
+	// write, but Close still gets to flush until the same deadline.
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	deadline := time.Now().Add(cfg.Timeout)
+	ctx, cancel := context.WithDeadline(sigCtx, deadline)
+	defer cancel()
+	closeCtx, cancelClose := context.WithDeadline(context.WithoutCancel(sigCtx), deadline)
+	defer cancelClose()
 	s, err := cfg.Open(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "etllog: %s\n", strings.ReplaceAll(err.Error(), "etllog: ", ""))
 		return exitFailure
 	}
 	werr := s.Write(ctx, recs...)
-	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.CloseTimeout)
-	defer cancel()
 	if err := errors.Join(werr, s.Close(closeCtx)); err != nil {
 		fmt.Fprintf(stderr, "etllog: %s\n", strings.ReplaceAll(err.Error(), "etllog: ", ""))
 		return exitFailure
