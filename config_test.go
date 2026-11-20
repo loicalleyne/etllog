@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/loicalleyne/etllog/etllogpb"
@@ -113,10 +114,16 @@ func TestValidateRecord(t *testing.T) {
 	if err := ValidateRecord(ok); err != nil {
 		t.Fatal(err)
 	}
+	zero := &etllogpb.JobRun{JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, RowsAffected: proto.Int64(0), BytesMoved: proto.Int64(0)}
+	if err := ValidateRecord(zero); err != nil {
+		t.Fatalf("zero counts are valid: %v", err)
+	}
 	for name, r := range map[string]*etllogpb.JobRun{
 		"nil":       nil,
 		"bad name":  {JobName: "A B", Status: etllogpb.Status_STATUS_SUCCESS},
 		"no status": {JobName: "a.b"},
+		"neg rows":  {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, RowsAffected: proto.Int64(-1)},
+		"neg bytes": {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, BytesMoved: proto.Int64(-5)},
 	} {
 		if err := ValidateRecord(r); err == nil {
 			t.Errorf("%s: expected error", name)

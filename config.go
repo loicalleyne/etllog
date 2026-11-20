@@ -256,7 +256,9 @@ func parseEnum(s, prefix string, values map[string]int32) (int32, error) {
 	return v, nil
 }
 
-// ValidateRecord checks the fields every record must have.
+// ValidateRecord checks the fields every record must have: a valid
+// job_name and a status. rows_affected and bytes_moved, when set, must not
+// be negative.
 func ValidateRecord(r *etllogpb.JobRun) error {
 	if r == nil {
 		return errors.New("etllog: record is nil")
@@ -266,6 +268,12 @@ func ValidateRecord(r *etllogpb.JobRun) error {
 	}
 	if r.GetStatus() == etllogpb.Status_STATUS_UNSPECIFIED {
 		return errors.New("etllog: status is required")
+	}
+	if r.RowsAffected != nil && r.GetRowsAffected() < 0 {
+		return fmt.Errorf("etllog: rows_affected is %d: must not be negative", r.GetRowsAffected())
+	}
+	if r.BytesMoved != nil && r.GetBytesMoved() < 0 {
+		return fmt.Errorf("etllog: bytes_moved is %d: must not be negative", r.GetBytesMoved())
 	}
 	return nil
 }

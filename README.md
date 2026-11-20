@@ -79,7 +79,7 @@ When a field is not given explicitly:
 | `-source-type`, `-dest-type` | `postgresql`, `kafka`, `gcs`, `snowflake`, `bigquery`, `file` |
 | `-source-uri`, `-dest-uri` | e.g. `public.orders`, `gs://bucket/path`, `project.dataset.table` |
 | `-started-at`, `-ended-at` | RFC 3339 timestamps |
-| `-rows-affected`, `-bytes-moved` | Counts. They are omitted (NULL) unless passed. |
+| `-rows-affected`, `-bytes-moved` | Counts. They are omitted (NULL) unless passed, and must not be negative. |
 | `-message` | Free text or JSON |
 | `-tag` | Repeatable |
 | `-service-account`, `-execution-environment` | Where and as whom the job ran |

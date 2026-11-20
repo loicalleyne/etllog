@@ -120,6 +120,15 @@ func TestCLIStdinRejectsBadLineWritesNothing(t *testing.T) {
 	}
 }
 
+func TestCLIStdinRejectsNegativeCounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.ndjson")
+	in := `{"jobName":"a.one","status":"STATUS_SUCCESS","bytesMoved":"-3"}` + "\n"
+	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path}, in, "-stdin")
+	if code != exitUsage || !strings.Contains(stderr, "bytes_moved") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}
+
 func TestCLIUsageErrors(t *testing.T) {
 	file := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": filepath.Join(t.TempDir(), "x")}
 	for name, tc := range map[string]struct {
@@ -135,6 +144,8 @@ func TestCLIUsageErrors(t *testing.T) {
 		"unknown flag":    {file, []string{"-nope"}, "nope"},
 		"stray args":      {file, []string{"-job-name", "a.b", "-status", "success", "extra"}, "extra"},
 		"stdin and flags": {file, []string{"-stdin", "-job-name", "a.b"}, "-stdin"},
+		"negative rows":   {file, []string{"-job-name", "a.b", "-status", "success", "-rows-affected", "-1"}, "rows_affected"},
+		"negative bytes":  {file, []string{"-job-name", "a.b", "-status", "success", "-bytes-moved", "-1"}, "bytes_moved"},
 	} {
 		code, stdout, stderr := runCLI(t, tc.env, "", tc.args...)
 		if code != exitUsage || !strings.Contains(stderr, tc.want) || stdout != "" {
