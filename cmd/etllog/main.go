@@ -1,0 +1,214 @@
+// Command etllog writes ETL job-run log records to the sink configured by
+// environment variables (see -h). It is a thin wrapper over the etllog
+// library. Diagnostics go to stderr; stdout is left empty.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/loicalleyne/etllog"
+	"github.com/loicalleyne/etllog/etllogpb"
+)
+
+const (
+	exitOK      = 0
+	exitFailure = 1 // the sink failed
+	exitUsage   = 2 // bad flags, env or input
+)
+
+// closeTimeout bounds the final flush so a dead destination can't hang a pipeline.
+const closeTimeout = 30 * time.Second
+
+func main() {
+	os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
+}
+
+type tags []string
+
+func (t *tags) String() string     { return strings.Join(*t, ",") }
+func (t *tags) Set(v string) error { *t = append(*t, v); return nil }
+
+func run(args []string, lookup func(string) (string, bool), stdin io.Reader, _ io.Writer, stderr io.Writer) int {
+	fs := flag.NewFlagSet("etllog", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var (
+		sink, filePath                   = fs.String("sink", "", "override "+etllog.EnvSink), fs.String("file-path", "", "override "+etllog.EnvFilePath)
+		useStdin                         = fs.Bool("stdin", false, "read NDJSON JobRun records from stdin instead of record flags")
+		jobName, status, message         = fs.String("job-name", "", "job name, e.g. sales.pg_to_bq.orders (required)"), fs.String("status", "", "success|error|fail|skip (required)"), fs.String("message", "", "free text or JSON")
+		srcType, srcURI, dstType, dstURI = fs.String("source-type", "", "postgresql|kafka|gcs|snowflake|bigquery|file"), fs.String("source-uri", "", "source location"), fs.String("dest-type", "", "same values as -source-type"), fs.String("dest-uri", "", "destination location")
+		serviceAccount, execEnv          = fs.String("service-account", "", "service account the job ran as"), fs.String("execution-environment", "", "e.g. Cloud Run, ECS")
+		startedAt, endedAt               = fs.String("started-at", "", "RFC 3339 start time"), fs.String("ended-at", "", "RFC 3339 end time (default: now)")
+		rowsAffected, bytesMoved         = fs.Int64("rows-affected", 0, "rows affected (omitted unless set)"), fs.Int64("bytes-moved", 0, "bytes moved (omitted unless set)")
+		recTags                          tags
+	)
+	fs.Var(&recTags, "tag", "tag; repeat for several")
+	fs.Usage = func() {
+		fmt.Fprint(stderr, `Usage: etllog [flags]
+       etllog -stdin < records.ndjson
+
+Writes one JobRun log record (from flags) or many (NDJSON on stdin).
+
+Environment (flags override):
+  ETLLOG_SINK                  file | kafka | bigquery (required)
+  ETLLOG_FILE_PATH             file sink: path to append to
+  ETLLOG_BATCH_MAX_RECORDS     flush after this many records (0 = off)
+  ETLLOG_BATCH_MAX_BYTES       flush at this many encoded bytes (0 = off)
+  ETLLOG_BATCH_FLUSH_INTERVAL  flush after this long, e.g. 5s (0 = off)
+
+Exit status: 0 ok, 1 sink failed, 2 bad usage or input.
+
+Flags:
+`)
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsage
+	}
+	usage := func(format string, a ...any) int {
+		// Library errors already carry the "etllog: " prefix; don't repeat it.
+		msg := strings.ReplaceAll(fmt.Sprintf(format, a...), "etllog: ", "")
+		fmt.Fprintf(stderr, "etllog: %s\n", msg)
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		return usage("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	cfg, err := etllog.ConfigFromEnv(func(k string) (string, bool) {
+		// Flags take precedence; skip env validation errors for values a flag replaces.
+		switch {
+		case k == etllog.EnvSink && set["sink"]:
+			return *sink, true
+		case k == etllog.EnvFilePath && set["file-path"]:
+			return *filePath, true
+		}
+		return lookup(k)
+	})
+	if err != nil {
+		return usage("%v", err)
+	}
+
+	var recs []*etllogpb.JobRun
+	if *useStdin {
+		for name := range set {
+			if name != "stdin" && name != "sink" && name != "file-path" {
+				return usage("-stdin cannot be combined with record flag -%s", name)
+			}
+		}
+		if recs, err = readNDJSON(stdin); err != nil {
+			return usage("stdin: %v", err)
+		}
+	} else {
+		r := &etllogpb.JobRun{
+			JobName: *jobName, Message: *message, SourceUri: *srcURI, DestUri: *dstURI,
+			ServiceAccount: *serviceAccount, ExecutionEnvironment: *execEnv, Tags: recTags,
+		}
+		if !set["status"] {
+			return usage("-status is required")
+		}
+		if r.Status, err = etllog.ParseStatus(*status); err != nil {
+			return usage("-status: %v", err)
+		}
+		for _, e := range []struct {
+			flag string
+			val  string
+			dst  *etllogpb.SystemType
+		}{{"source-type", *srcType, &r.SourceType}, {"dest-type", *dstType, &r.DestType}} {
+			if set[e.flag] {
+				if *e.dst, err = etllog.ParseSystemType(e.val); err != nil {
+					return usage("-%s: %v", e.flag, err)
+				}
+			}
+		}
+		if r.StartedAt, err = parseTime("started-at", *startedAt, nil); err != nil {
+			return usage("%v", err)
+		}
+		if r.EndedAt, err = parseTime("ended-at", *endedAt, timestamppb.Now()); err != nil {
+			return usage("%v", err)
+		}
+		if set["rows-affected"] {
+			r.RowsAffected = rowsAffected
+		}
+		if set["bytes-moved"] {
+			r.BytesMoved = bytesMoved
+		}
+		if err := etllog.ValidateRecord(r); err != nil {
+			return usage("%v", err)
+		}
+		recs = []*etllogpb.JobRun{r}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	s, err := cfg.Open(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "etllog: %s\n", strings.ReplaceAll(err.Error(), "etllog: ", ""))
+		return exitFailure
+	}
+	werr := s.Write(ctx, recs...)
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+	if err := errors.Join(werr, s.Close(closeCtx)); err != nil {
+		fmt.Fprintf(stderr, "etllog: %s\n", strings.ReplaceAll(err.Error(), "etllog: ", ""))
+		return exitFailure
+	}
+	return exitOK
+}
+
+func parseTime(name, v string, def *timestamppb.Timestamp) (*timestamppb.Timestamp, error) {
+	if v == "" {
+		return def, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, fmt.Errorf("-%s=%q: want RFC 3339, e.g. 2026-11-20T10:00:00Z", name, v)
+	}
+	return timestamppb.New(t), nil
+}
+
+// readNDJSON parses and validates every line before anything is written,
+// so bad input never produces a partial log.
+func readNDJSON(r io.Reader) ([]*etllogpb.JobRun, error) {
+	var recs []*etllogpb.JobRun
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		rec := &etllogpb.JobRun{}
+		if err := protojson.Unmarshal([]byte(line), rec); err != nil {
+			return nil, fmt.Errorf("line %d: %w", n, err)
+		}
+		if err := etllog.ValidateRecord(rec); err != nil {
+			return nil, fmt.Errorf("line %d: %w", n, err)
+		}
+		recs = append(recs, rec)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if len(recs) == 0 {
+		return nil, errors.New("no records")
+	}
+	return recs, nil
+}

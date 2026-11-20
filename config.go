@@ -1,0 +1,157 @@
+package etllog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/loicalleyne/etllog/etllogpb"
+)
+
+// Environment variables read by ConfigFromEnv.
+const (
+	EnvSink               = "ETLLOG_SINK"                 // file | kafka | bigquery
+	EnvFilePath           = "ETLLOG_FILE_PATH"            // file sink: path to append to
+	EnvBatchMaxRecords    = "ETLLOG_BATCH_MAX_RECORDS"    // integer >= 0
+	EnvBatchMaxBytes      = "ETLLOG_BATCH_MAX_BYTES"      // integer >= 0
+	EnvBatchFlushInterval = "ETLLOG_BATCH_FLUSH_INTERVAL" // Go duration, e.g. 5s
+)
+
+// Sink names accepted in ETLLOG_SINK.
+const (
+	SinkFile     = "file"
+	SinkKafka    = "kafka"
+	SinkBigQuery = "bigquery"
+)
+
+// Config selects and configures a sink. Build it with ConfigFromEnv, then
+// override fields (e.g. from CLI flags) before calling Open.
+type Config struct {
+	Sink     string
+	FilePath string
+	Batch    BatchOptions
+}
+
+// ConfigFromEnv reads configuration with lookup, normally os.LookupEnv.
+func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
+	get := func(k string) string { v, _ := lookup(k); return strings.TrimSpace(v) }
+	c := Config{Sink: get(EnvSink), FilePath: get(EnvFilePath)}
+	var errs []error
+	intVar := func(k string, dst *int) {
+		v := get(k)
+		if v == "" {
+			return
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			errs = append(errs, fmt.Errorf("%s=%q: want a non-negative integer", k, v))
+			return
+		}
+		*dst = n
+	}
+	intVar(EnvBatchMaxRecords, &c.Batch.MaxRecords)
+	intVar(EnvBatchMaxBytes, &c.Batch.MaxBytes)
+	if v := get(EnvBatchFlushInterval); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			errs = append(errs, fmt.Errorf("%s=%q: want a non-negative duration such as 5s", EnvBatchFlushInterval, v))
+		}
+		c.Batch.FlushInterval = d
+	}
+	errs = append(errs, c.Validate())
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, fmt.Errorf("etllog: config: %w", err)
+	}
+	return c, nil
+}
+
+// Validate checks that the sink is known and has the settings it needs.
+func (c Config) Validate() error {
+	switch c.Sink {
+	case "":
+		return fmt.Errorf("%s is not set: want %s, %s or %s", EnvSink, SinkFile, SinkKafka, SinkBigQuery)
+	case SinkFile:
+		if c.FilePath == "" {
+			return fmt.Errorf("%s is required when %s=%s", EnvFilePath, EnvSink, SinkFile)
+		}
+	case SinkKafka, SinkBigQuery:
+	default:
+		return fmt.Errorf("%s=%q: want %s, %s or %s", EnvSink, c.Sink, SinkFile, SinkKafka, SinkBigQuery)
+	}
+	if c.Batch.MaxRecords < 0 || c.Batch.MaxBytes < 0 || c.Batch.FlushInterval < 0 {
+		return errors.New("batch limits must not be negative")
+	}
+	return nil
+}
+
+// Open builds the configured sink, wrapped in a Batcher when any batch
+// limit is set. ctx is passed to NewBatcher: cancelling it flushes and
+// closes the sink.
+func (c Config) Open(ctx context.Context) (Sink, error) {
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("etllog: config: %w", err)
+	}
+	var s Sink
+	switch c.Sink {
+	case SinkFile:
+		fs, err := NewFileSink(c.FilePath)
+		if err != nil {
+			return nil, err
+		}
+		s = fs
+	default:
+		return nil, fmt.Errorf("etllog: %s sink: %w", c.Sink, errors.ErrUnsupported)
+	}
+	if c.Batch.unbatched() {
+		return s, nil
+	}
+	return NewBatcher(ctx, s, c.Batch), nil
+}
+
+// ParseStatus accepts "success" or "STATUS_SUCCESS", in any case.
+func ParseStatus(s string) (etllogpb.Status, error) {
+	v, err := parseEnum(s, "STATUS_", etllogpb.Status_value)
+	return etllogpb.Status(v), err
+}
+
+// ParseSystemType accepts "postgresql" or "SYSTEM_TYPE_POSTGRESQL", in any case.
+func ParseSystemType(s string) (etllogpb.SystemType, error) {
+	v, err := parseEnum(s, "SYSTEM_TYPE_", etllogpb.SystemType_value)
+	return etllogpb.SystemType(v), err
+}
+
+func parseEnum(s, prefix string, values map[string]int32) (int32, error) {
+	name := strings.ToUpper(strings.TrimSpace(s))
+	if !strings.HasPrefix(name, prefix) {
+		name = prefix + name
+	}
+	v, ok := values[name]
+	if !ok || v == 0 {
+		var valid []string
+		for k, n := range values {
+			if n != 0 {
+				valid = append(valid, strings.ToLower(strings.TrimPrefix(k, prefix)))
+			}
+		}
+		return 0, fmt.Errorf("etllog: unknown value %q, want one of %s", s, strings.Join(slices.Sorted(slices.Values(valid)), ", "))
+	}
+	return v, nil
+}
+
+// ValidateRecord checks the fields every record must have.
+func ValidateRecord(r *etllogpb.JobRun) error {
+	if r == nil {
+		return errors.New("etllog: record is nil")
+	}
+	if err := ValidateJobName(r.GetJobName()); err != nil {
+		return err
+	}
+	if r.GetStatus() == etllogpb.Status_STATUS_UNSPECIFIED {
+		return errors.New("etllog: status is required")
+	}
+	return nil
+}
