@@ -225,6 +225,9 @@ type BigQuerySink struct {
 }
 
 // NewBigQuerySink connects to BigQuery using Application Default Credentials.
+// ctx bounds only the setup: the client keeps its own context, so the sink
+// still works (and a Batcher can still flush into it) after ctx is cancelled.
+// Each Write is bounded by its own ctx; Close releases the connection.
 func NewBigQuerySink(ctx context.Context, c BigQueryConfig) (*BigQuerySink, error) {
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("etllog: bigquery sink: %w", err)
@@ -233,11 +236,14 @@ func NewBigQuerySink(ctx context.Context, c BigQueryConfig) (*BigQuerySink, erro
 	if err != nil {
 		return nil, err
 	}
-	client, err := managedwriter.NewClient(ctx, c.Project)
+	// managedwriter ties the client and stream lifetimes to the ctx they are
+	// created with, so detach from cancellation here.
+	life := context.WithoutCancel(ctx)
+	client, err := managedwriter.NewClient(life, c.Project)
 	if err != nil {
 		return nil, fmt.Errorf("etllog: bigquery sink: %w", err)
 	}
-	stream, err := client.NewManagedStream(ctx,
+	stream, err := client.NewManagedStream(life,
 		managedwriter.WithDestinationTable(managedwriter.TableParentFromParts(c.Project, c.Dataset, c.Table)),
 		managedwriter.WithType(managedwriter.DefaultStream),
 		managedwriter.WithSchemaDescriptor(protodesc.ToDescriptorProto(desc)),
