@@ -26,6 +26,16 @@ type BatchOptions struct {
 	// FlushInterval is the longest a record waits in the buffer before
 	// being flushed.
 	FlushInterval time.Duration
+	// MaxRetries is how many times a failed batch is retried before it is
+	// dropped (0 = no retries). Retries also apply in unbatched mode.
+	// ErrClosed and context errors are not retried. When the sink returns a
+	// *WriteError, the records it rejected are dropped and reported, and
+	// only the rest are retried.
+	MaxRetries int
+	// RetryBackoff is the delay before the first retry, doubling on each
+	// following one up to RetryMaxBackoff. Defaults: 500ms and 30s.
+	RetryBackoff    time.Duration
+	RetryMaxBackoff time.Duration
 	// OnError, if set, receives errors from flushes not triggered by a
 	// Write call (interval, context cancellation). If nil, those errors are
 	// kept and returned by Close.
@@ -38,7 +48,9 @@ func (o BatchOptions) unbatched() bool {
 
 // Batcher is a Sink that buffers records and forwards them in batches to
 // another Sink. Records leave in the order they were written. A batch whose
-// flush fails is dropped and the error reported; it is not retried.
+// flush fails is retried per BatchOptions.MaxRetries, then dropped and the
+// error reported. While a batch is being retried, Write calls (and the
+// flushes behind them) wait, which keeps batches in order.
 type Batcher struct {
 	inner Sink
 	opts  BatchOptions
@@ -84,7 +96,7 @@ func (b *Batcher) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 		return ErrClosed
 	}
 	if b.opts.unbatched() {
-		return b.inner.Write(ctx, recs...)
+		return b.writeWithRetry(ctx, recs)
 	}
 	var errs []error
 	for _, r := range recs {
@@ -156,10 +168,76 @@ func (b *Batcher) flushLocked(ctx context.Context) error {
 	}
 	batch := b.buf
 	b.buf, b.bufBytes = nil, 0
-	if err := b.inner.Write(ctx, batch...); err != nil {
+	if err := b.writeWithRetry(ctx, batch); err != nil {
 		return fmt.Errorf("etllog: flush %d records: %w", len(batch), err)
 	}
 	return nil
+}
+
+const (
+	defaultRetryBackoff    = 500 * time.Millisecond
+	defaultRetryMaxBackoff = 30 * time.Second
+)
+
+// writeWithRetry writes recs to inner, retrying transient failures with
+// exponential backoff. Records rejected through a *WriteError are dropped
+// from later attempts and reported in the returned error.
+func (b *Batcher) writeWithRetry(ctx context.Context, recs []*etllogpb.JobRun) error {
+	delay := b.opts.RetryBackoff
+	if delay <= 0 {
+		delay = defaultRetryBackoff
+	}
+	maxDelay := b.opts.RetryMaxBackoff
+	if maxDelay <= 0 {
+		maxDelay = defaultRetryMaxBackoff
+	}
+	maxDelay = max(maxDelay, delay)
+	var rejected []FailedRecord
+	done := func(err error) error {
+		if len(rejected) == 0 {
+			return err
+		}
+		return &WriteError{Failed: rejected, Err: err}
+	}
+	for attempt := 0; ; attempt++ {
+		err := b.inner.Write(ctx, recs...)
+		var we *WriteError
+		if errors.As(err, &we) && len(we.Failed) > 0 {
+			// The rest of the request was not applied; drop the bad
+			// records and try the good ones again straight away.
+			bad := make(map[int]bool, len(we.Failed))
+			for _, f := range we.Failed {
+				bad[f.Index] = true
+				rejected = append(rejected, f)
+			}
+			keep := make([]*etllogpb.JobRun, 0, len(recs)-len(bad))
+			for i, r := range recs {
+				if !bad[i] {
+					keep = append(keep, r)
+				}
+			}
+			recs = keep
+			if len(recs) == 0 {
+				return done(nil)
+			}
+			continue
+		}
+		if err == nil || attempt >= b.opts.MaxRetries || !retryable(err) {
+			return done(err)
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return done(fmt.Errorf("%w (giving up retry; last error: %w)", ctx.Err(), err))
+		case <-t.C:
+		}
+		delay = min(delay*2, maxDelay)
+	}
+}
+
+func retryable(err error) bool {
+	return !errors.Is(err, ErrClosed) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // report handles an error from a background flush. b.mu must not be held,

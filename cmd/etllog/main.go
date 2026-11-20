@@ -76,6 +76,9 @@ Environment (flags override):
   ETLLOG_BATCH_MAX_RECORDS     flush after this many records (0 = off)
   ETLLOG_BATCH_MAX_BYTES       flush at this many encoded bytes (0 = off)
   ETLLOG_BATCH_FLUSH_INTERVAL  flush after this long, e.g. 5s (0 = off)
+  ETLLOG_BATCH_MAX_RETRIES     retry a failed write this many times (0 = off)
+  ETLLOG_BATCH_RETRY_BACKOFF   first retry delay, doubling each time (default 500ms)
+  ETLLOG_BATCH_RETRY_MAX_BACKOFF  retry delay cap (default 30s)
 
 Exit status: 0 ok, 1 sink failed, 2 bad usage or input.
 

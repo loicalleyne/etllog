@@ -26,7 +26,7 @@ Use the `Makefile` targets from the module root rather than calling the tools di
 
 ## Layout and design rules
 - The library is the core. The CLI (under `cmd/`) is a thin wrapper over the public library API and must not contain its own logic for sinks, batching or the schema.
-- Every destination implements one shared sink interface. Batching wraps that interface; it isn't reimplemented inside each sink, so batching behaves the same for every destination.
+- Every destination implements one shared sink interface. Batching and retries wrap that interface (`Batcher`); they aren't reimplemented inside each sink, so they behave the same for every destination. Sinks report per-record rejections as `*WriteError`, which the Batcher drops rather than retries.
 - Sinks that hold buffers must flush on `Close` and on context cancellation, so that a short-lived CLI invocation never drops records.
 - Unit tests must not need real BigQuery or Kafka. Kafka tests use the in-process `kfake` cluster; BigQuery unit tests fake the `appender` interface. Live tests go in files tagged `//go:build live` and run with `make test-live`.
 - The BigQuery columns are derived from the proto (`BigQuerySchema`): enums are written as their value names (STRING), Timestamps as TIMESTAMP, all columns NULLABLE. A new proto field type needs a mapping in `bqProtoType`, or `TestBigQuerySchemaFromProto` fails.

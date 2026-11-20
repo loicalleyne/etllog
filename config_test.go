@@ -2,6 +2,7 @@ package etllog
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +118,34 @@ func TestValidateRecord(t *testing.T) {
 		if err := ValidateRecord(r); err == nil {
 			t.Errorf("%s: expected error", name)
 		}
+	}
+}
+
+func TestConfigFromEnvRetry(t *testing.T) {
+	c, err := ConfigFromEnv(env(map[string]string{
+		"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x",
+		"ETLLOG_BATCH_MAX_RETRIES": "4", "ETLLOG_BATCH_RETRY_BACKOFF": "250ms", "ETLLOG_BATCH_RETRY_MAX_BACKOFF": "5s",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Batch.MaxRetries != 4 || c.Batch.RetryBackoff != 250*time.Millisecond || c.Batch.RetryMaxBackoff != 5*time.Second {
+		t.Fatalf("got %+v", c.Batch)
+	}
+	for _, kv := range [][2]string{{"ETLLOG_BATCH_MAX_RETRIES", "-1"}, {"ETLLOG_BATCH_RETRY_BACKOFF", "soon"}, {"ETLLOG_BATCH_RETRY_MAX_BACKOFF", "-1s"}} {
+		if _, err := ConfigFromEnv(env(map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x", kv[0]: kv[1]})); err == nil {
+			t.Errorf("%s=%s: expected error", kv[0], kv[1])
+		}
+	}
+}
+
+func TestConfigOpenWrapsWhenOnlyRetriesSet(t *testing.T) {
+	s, err := Config{Sink: SinkFile, FilePath: filepath.Join(t.TempDir(), "o.ndjson"), Batch: BatchOptions{MaxRetries: 2}}.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(context.Background())
+	if _, ok := s.(*Batcher); !ok {
+		t.Fatalf("got %T, want *Batcher", s)
 	}
 }

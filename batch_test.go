@@ -3,6 +3,7 @@ package etllog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -289,4 +290,133 @@ func TestBatcherPreservesOrderUnderConcurrency(t *testing.T) {
 			t.Fatalf("batch of %d exceeds MaxRecords", s)
 		}
 	}
+}
+
+// flakySink fails the first `fails` Write calls with err, then delegates.
+type flakySink struct {
+	fakeSink
+	fails    int
+	failErr  error
+	attempts []time.Time
+}
+
+func (f *flakySink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
+	f.mu.Lock()
+	f.attempts = append(f.attempts, time.Now())
+	if f.fails > 0 {
+		f.fails--
+		f.mu.Unlock()
+		return f.failErr
+	}
+	f.mu.Unlock()
+	return f.fakeSink.Write(ctx, recs...)
+}
+
+func (f *flakySink) gaps() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []time.Duration
+	for i := 1; i < len(f.attempts); i++ {
+		out = append(out, f.attempts[i].Sub(f.attempts[i-1]))
+	}
+	return out
+}
+
+func TestBatcherRetriesWithBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fs := &flakySink{fails: 3, failErr: errors.New("unavailable")}
+		b := NewBatcher(context.Background(), fs, BatchOptions{
+			MaxRecords: 2, MaxRetries: 3, RetryBackoff: time.Second, RetryMaxBackoff: 3 * time.Second,
+		})
+		mustWrite(t, b, rec("a.one"), rec("a.two"))
+		if got := fs.names(); !slices.Equal(got, []string{"a.one", "a.two"}) {
+			t.Fatalf("got %v", got)
+		}
+		if got, want := fs.gaps(), []time.Duration{time.Second, 2 * time.Second, 3 * time.Second}; !slices.Equal(got, want) {
+			t.Fatalf("backoff gaps %v, want %v", got, want)
+		}
+	})
+}
+
+func TestBatcherGivesUpAfterMaxRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errors.New("unavailable")
+		fs := &flakySink{fails: 100, failErr: boom}
+		b := NewBatcher(context.Background(), fs, BatchOptions{MaxRecords: 1, MaxRetries: 2, RetryBackoff: time.Second})
+		if err := b.Write(context.Background(), rec("a.x")); !errors.Is(err, boom) {
+			t.Fatalf("got %v, want boom", err)
+		}
+		if n := len(fs.attempts); n != 3 {
+			t.Fatalf("got %d attempts, want 3", n)
+		}
+		// The batch was dropped: the next one goes out alone.
+		fs.fails = 0
+		mustWrite(t, b, rec("a.y"))
+		if got := fs.names(); !slices.Equal(got, []string{"a.y"}) {
+			t.Fatalf("got %v", got)
+		}
+	})
+}
+
+func TestBatcherNoRetryOnPermanentErrors(t *testing.T) {
+	for name, perm := range map[string]error{
+		"closed":   ErrClosed,
+		"canceled": context.Canceled,
+		"deadline": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fs := &flakySink{fails: 100, failErr: fmt.Errorf("wrapped: %w", perm)}
+				b := NewBatcher(context.Background(), fs, BatchOptions{MaxRecords: 1, MaxRetries: 5, RetryBackoff: time.Second})
+				if err := b.Write(context.Background(), rec("a.x")); !errors.Is(err, perm) {
+					t.Fatalf("got %v", err)
+				}
+				if n := len(fs.attempts); n != 1 {
+					t.Fatalf("got %d attempts, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+func TestBatcherRetriesOnlyAcceptedRecordsAfterWriteError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		recs := []*etllogpb.JobRun{rec("a.ok1"), rec("a.bad"), rec("a.ok2")}
+		fs := &flakySink{fails: 1, failErr: &WriteError{Failed: []FailedRecord{{Index: 1, Record: recs[1], Reason: "bad"}}}}
+		b := NewBatcher(context.Background(), fs, BatchOptions{MaxRecords: 3, MaxRetries: 2, RetryBackoff: time.Second})
+		err := b.Write(context.Background(), recs...)
+		var we *WriteError
+		if !errors.As(err, &we) || len(we.Failed) != 1 || we.Failed[0].Record.GetJobName() != "a.bad" {
+			t.Fatalf("want the rejected record reported, got %v", err)
+		}
+		if got := fs.names(); !slices.Equal(got, []string{"a.ok1", "a.ok2"}) {
+			t.Fatalf("got %v", got)
+		}
+	})
+}
+
+func TestBatcherRetryStopsOnContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fs := &flakySink{fails: 100, failErr: errors.New("unavailable")}
+		b := NewBatcher(context.Background(), fs, BatchOptions{MaxRecords: 1, MaxRetries: 10, RetryBackoff: time.Minute})
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := b.Write(ctx, rec("a.x")); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v", err)
+		}
+		if n := len(fs.attempts); n != 2 {
+			t.Fatalf("got %d attempts, want 2; gaps %v", n, fs.gaps())
+		}
+	})
+}
+
+func TestBatcherRetriesWhenUnbatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fs := &flakySink{fails: 1, failErr: errors.New("unavailable")}
+		b := NewBatcher(context.Background(), fs, BatchOptions{MaxRetries: 1, RetryBackoff: time.Second})
+		mustWrite(t, b, rec("a.x"))
+		if got := fs.names(); !slices.Equal(got, []string{"a.x"}) {
+			t.Fatalf("got %v", got)
+		}
+	})
 }

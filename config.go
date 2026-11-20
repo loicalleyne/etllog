@@ -20,6 +20,10 @@ const (
 	EnvBatchMaxBytes      = "ETLLOG_BATCH_MAX_BYTES"      // integer >= 0
 	EnvBatchFlushInterval = "ETLLOG_BATCH_FLUSH_INTERVAL" // Go duration, e.g. 5s
 
+	EnvBatchMaxRetries      = "ETLLOG_BATCH_MAX_RETRIES"       // integer >= 0, retries after the first attempt
+	EnvBatchRetryBackoff    = "ETLLOG_BATCH_RETRY_BACKOFF"     // Go duration, first retry delay (default 500ms)
+	EnvBatchRetryMaxBackoff = "ETLLOG_BATCH_RETRY_MAX_BACKOFF" // Go duration, delay cap (default 30s)
+
 	EnvKafkaBrokers       = "ETLLOG_KAFKA_BROKERS"        // comma-separated host:port
 	EnvKafkaTopic         = "ETLLOG_KAFKA_TOPIC"          // topic to produce to
 	EnvKafkaTLS           = "ETLLOG_KAFKA_TLS"            // true to dial over TLS
@@ -87,13 +91,19 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 	intVar(EnvBatchMaxRecords, &c.Batch.MaxRecords)
 	intVar(EnvBatchMaxBytes, &c.Batch.MaxBytes)
-	if v := get(EnvBatchFlushInterval); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d < 0 {
-			errs = append(errs, fmt.Errorf("%s=%q: want a non-negative duration such as 5s", EnvBatchFlushInterval, v))
+	intVar(EnvBatchMaxRetries, &c.Batch.MaxRetries)
+	durVar := func(name string, dst *time.Duration) {
+		if v := get(name); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 0 {
+				errs = append(errs, fmt.Errorf("%s=%q: want a non-negative duration such as 5s", name, v))
+			}
+			*dst = d
 		}
-		c.Batch.FlushInterval = d
 	}
+	durVar(EnvBatchFlushInterval, &c.Batch.FlushInterval)
+	durVar(EnvBatchRetryBackoff, &c.Batch.RetryBackoff)
+	durVar(EnvBatchRetryMaxBackoff, &c.Batch.RetryMaxBackoff)
 	errs = append(errs, c.Validate())
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("etllog: config: %w", err)
@@ -121,14 +131,15 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("%s=%q: want %s, %s or %s", EnvSink, c.Sink, SinkFile, SinkKafka, SinkBigQuery)
 	}
-	if c.Batch.MaxRecords < 0 || c.Batch.MaxBytes < 0 || c.Batch.FlushInterval < 0 {
-		return errors.New("batch limits must not be negative")
+	if c.Batch.MaxRecords < 0 || c.Batch.MaxBytes < 0 || c.Batch.FlushInterval < 0 ||
+		c.Batch.MaxRetries < 0 || c.Batch.RetryBackoff < 0 || c.Batch.RetryMaxBackoff < 0 {
+		return errors.New("batch limits and retry settings must not be negative")
 	}
 	return nil
 }
 
 // Open builds the configured sink, wrapped in a Batcher when any batch
-// limit is set. ctx is passed to NewBatcher: cancelling it flushes and
+// limit or retries are set. ctx is passed to NewBatcher: cancelling it flushes and
 // closes the sink.
 func (c Config) Open(ctx context.Context) (Sink, error) {
 	if err := c.Validate(); err != nil {
@@ -155,7 +166,7 @@ func (c Config) Open(ctx context.Context) (Sink, error) {
 		}
 		s = bs
 	}
-	if c.Batch.unbatched() {
+	if c.Batch.unbatched() && c.Batch.MaxRetries == 0 {
 		return s, nil
 	}
 	return NewBatcher(ctx, s, c.Batch), nil
