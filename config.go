@@ -19,6 +19,13 @@ const (
 	EnvBatchMaxRecords    = "ETLLOG_BATCH_MAX_RECORDS"    // integer >= 0
 	EnvBatchMaxBytes      = "ETLLOG_BATCH_MAX_BYTES"      // integer >= 0
 	EnvBatchFlushInterval = "ETLLOG_BATCH_FLUSH_INTERVAL" // Go duration, e.g. 5s
+
+	EnvKafkaBrokers       = "ETLLOG_KAFKA_BROKERS"        // comma-separated host:port
+	EnvKafkaTopic         = "ETLLOG_KAFKA_TOPIC"          // topic to produce to
+	EnvKafkaTLS           = "ETLLOG_KAFKA_TLS"            // true to dial over TLS
+	EnvKafkaSASLMechanism = "ETLLOG_KAFKA_SASL_MECHANISM" // plain | scram-sha-256 | scram-sha-512
+	EnvKafkaSASLUsername  = "ETLLOG_KAFKA_SASL_USERNAME"
+	EnvKafkaSASLPassword  = "ETLLOG_KAFKA_SASL_PASSWORD" //nolint:gosec // env var name, not a credential
 )
 
 // Sink names accepted in ETLLOG_SINK.
@@ -33,6 +40,7 @@ const (
 type Config struct {
 	Sink     string
 	FilePath string
+	Kafka    KafkaConfig
 	Batch    BatchOptions
 }
 
@@ -52,6 +60,24 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 			return
 		}
 		*dst = n
+	}
+	c.Kafka = KafkaConfig{
+		Topic:         get(EnvKafkaTopic),
+		SASLMechanism: strings.ToLower(get(EnvKafkaSASLMechanism)),
+		SASLUsername:  get(EnvKafkaSASLUsername),
+		SASLPassword:  get(EnvKafkaSASLPassword),
+	}
+	for b := range strings.SplitSeq(get(EnvKafkaBrokers), ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			c.Kafka.Brokers = append(c.Kafka.Brokers, b)
+		}
+	}
+	if v := get(EnvKafkaTLS); v != "" {
+		tlsOn, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s=%q: want true or false", EnvKafkaTLS, v))
+		}
+		c.Kafka.TLS = tlsOn
 	}
 	intVar(EnvBatchMaxRecords, &c.Batch.MaxRecords)
 	intVar(EnvBatchMaxBytes, &c.Batch.MaxBytes)
@@ -78,7 +104,11 @@ func (c Config) Validate() error {
 		if c.FilePath == "" {
 			return fmt.Errorf("%s is required when %s=%s", EnvFilePath, EnvSink, SinkFile)
 		}
-	case SinkKafka, SinkBigQuery:
+	case SinkKafka:
+		if err := c.Kafka.Validate(); err != nil {
+			return err
+		}
+	case SinkBigQuery:
 	default:
 		return fmt.Errorf("%s=%q: want %s, %s or %s", EnvSink, c.Sink, SinkFile, SinkKafka, SinkBigQuery)
 	}
@@ -103,6 +133,12 @@ func (c Config) Open(ctx context.Context) (Sink, error) {
 			return nil, err
 		}
 		s = fs
+	case SinkKafka:
+		ks, err := NewKafkaSink(c.Kafka)
+		if err != nil {
+			return nil, err
+		}
+		s = ks
 	default:
 		return nil, fmt.Errorf("etllog: %s sink: %w", c.Sink, errors.ErrUnsupported)
 	}

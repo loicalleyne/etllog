@@ -64,6 +64,12 @@ Writes one JobRun log record (from flags) or many (NDJSON on stdin).
 Environment (flags override):
   ETLLOG_SINK                  file | kafka | bigquery (required)
   ETLLOG_FILE_PATH             file sink: path to append to
+  ETLLOG_KAFKA_BROKERS         kafka sink: comma-separated host:port
+  ETLLOG_KAFKA_TOPIC           kafka sink: topic
+  ETLLOG_KAFKA_TLS             kafka sink: true to use TLS
+  ETLLOG_KAFKA_SASL_MECHANISM  kafka sink: plain | scram-sha-256 | scram-sha-512
+  ETLLOG_KAFKA_SASL_USERNAME   kafka sink: SASL username
+  ETLLOG_KAFKA_SASL_PASSWORD   kafka sink: SASL password
   ETLLOG_BATCH_MAX_RECORDS     flush after this many records (0 = off)
   ETLLOG_BATCH_MAX_BYTES       flush at this many encoded bytes (0 = off)
   ETLLOG_BATCH_FLUSH_INTERVAL  flush after this long, e.g. 5s (0 = off)

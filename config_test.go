@@ -54,7 +54,7 @@ func TestConfigFromEnvErrors(t *testing.T) {
 }
 
 func TestConfigNotYetImplementedSinks(t *testing.T) {
-	for _, s := range []string{"kafka", "bigquery"} {
+	for _, s := range []string{"bigquery"} {
 		c, err := ConfigFromEnv(env(map[string]string{"ETLLOG_SINK": s}))
 		if err != nil {
 			t.Fatalf("%s: config should parse, got %v", s, err)
