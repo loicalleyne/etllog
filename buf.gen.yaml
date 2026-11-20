@@ -1,0 +1,8 @@
+version: v2
+clean: true
+plugins:
+  # Pinned to the google.golang.org/protobuf runtime version in go.mod; bump both together.
+  - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12"]
+    out: etllogpb
+    opt:
+      - module=github.com/loicalleyne/etllog/etllogpb

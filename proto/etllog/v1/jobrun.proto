@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package etllog.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/loicalleyne/etllog/etllogpb";
+
+// JobRun is one log record per ETL job run, written when the run finishes.
+message JobRun {
+  // Stable pipeline name, e.g. "sales.pg_to_bq.orders". See ValidateJobName.
+  string job_name = 1;
+
+  SystemType source_type = 2;
+  // Kafka topic, pg schema.table, gs://..., db.schema.table
+  string source_uri = 3;
+  SystemType dest_type = 4;
+  // project.dataset.table, Kafka topic, ...
+  string dest_uri = 5;
+
+  string service_account = 6;
+  // Free text: Compute Engine, Cloud Run, ECS, ...
+  string execution_environment = 7;
+
+  google.protobuf.Timestamp started_at = 8;
+  google.protobuf.Timestamp ended_at = 9;
+  Status status = 10;
+  // Plain text or JSON.
+  string message = 11;
+
+  optional int64 rows_affected = 12;
+  optional int64 bytes_moved = 13;
+  // e.g. Control, Direct, Programmatic, Control Pops, Bads
+  repeated string tags = 14;
+}
+
+enum SystemType {
+  SYSTEM_TYPE_UNSPECIFIED = 0;
+  SYSTEM_TYPE_POSTGRESQL = 1;
+  SYSTEM_TYPE_KAFKA = 2;
+  SYSTEM_TYPE_GCS = 3;
+  SYSTEM_TYPE_SNOWFLAKE = 4;
+  SYSTEM_TYPE_BIGQUERY = 5;
+  SYSTEM_TYPE_FILE = 6;
+}
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_SUCCESS = 1;
+  // Job crashed (exception, infrastructure).
+  STATUS_ERROR = 2;
+  // Job ran, but the data was rejected.
+  STATUS_FAIL = 3;
+  STATUS_SKIP = 4;
+}
