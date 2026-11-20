@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -202,5 +203,45 @@ func TestFileSinkSyncsEveryWrite(t *testing.T) {
 	cf.syncErr = errors.New("disk gone")
 	if err := s.Write(context.Background(), rec("a.four")); !errors.Is(err, cf.syncErr) {
 		t.Fatalf("sync error not returned: %v", err)
+	}
+}
+
+// shortFile writes only half of the first write, then fails it, like a full disk.
+type shortFile struct {
+	syncFile
+	failed bool
+}
+
+func (s *shortFile) Write(p []byte) (int, error) {
+	if !s.failed {
+		s.failed = true
+		n, _ := s.syncFile.Write(p[:len(p)/2])
+		return n, errors.New("no space left on device")
+	}
+	return s.syncFile.Write(p)
+}
+
+func TestFileSinkPartialWriteDoesNotCorruptNextRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.ndjson")
+	s, err := NewFileSink(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.f = &shortFile{syncFile: s.f}
+	if err := s.Write(context.Background(), rec("a.lost")); err == nil {
+		t.Fatal("want error from the short write")
+	}
+	mustWrite(t, s, rec("a.kept"))
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp path
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	last := &etllogpb.JobRun{}
+	if err := protojson.Unmarshal([]byte(lines[len(lines)-1]), last); err != nil || last.GetJobName() != "a.kept" {
+		t.Fatalf("last line %q should be the intact a.kept record: %v", lines[len(lines)-1], err)
 	}
 }

@@ -108,7 +108,7 @@ The whole run is bounded by `ETLLOG_TIMEOUT`, so a destination that is down make
 | `ETLLOG_KAFKA_TOPIC` | Topic |
 | `ETLLOG_KAFKA_TLS` | `true` to connect over TLS (system CAs) |
 | `ETLLOG_KAFKA_SASL_MECHANISM` | `plain`, `scram-sha-256` or `scram-sha-512`. `plain` requires `ETLLOG_KAFKA_TLS=true`, since it sends the password unencrypted. |
-| `ETLLOG_KAFKA_SASL_USERNAME`, `ETLLOG_KAFKA_SASL_PASSWORD` | SASL credentials |
+| `ETLLOG_KAFKA_SASL_USERNAME`, `ETLLOG_KAFKA_SASL_PASSWORD` | SASL credentials. The password is used exactly as given; other values have surrounding spaces trimmed. |
 | **BigQuery** | |
 | `ETLLOG_BIGQUERY_PROJECT`, `ETLLOG_BIGQUERY_DATASET`, `ETLLOG_BIGQUERY_TABLE` | Target table |
 | **Batching and retries** (all optional) | |
@@ -125,7 +125,7 @@ With no batch limits set, each record is sent immediately. Retries work with or 
 
 ### File
 
-The file holds one protojson object per line, appended. Each write is fsynced before it returns, so a successful write survives a machine crash. Concurrent writers never interleave lines.
+The file holds one protojson object per line, appended. Each write is fsynced before it returns, so a successful write survives a machine crash. Concurrent writers never interleave lines (on a local disk; on NFS a single write is not guaranteed atomic). If a write fails partway, for example on a full disk, the partial line is ended so the next record still starts on its own line.
 
 ### Kafka
 
@@ -151,7 +151,9 @@ Rows are written with the [Storage Write API](https://cloud.google.com/bigquery/
 
 All columns are NULLABLE. Unset values, including empty strings and unspecified enums, are written as NULL.
 
-If BigQuery rejects specific rows, the error is a `*etllog.WriteError` that names them. The rejected rows are dropped. With retries enabled, the rest of the batch is sent again.
+Large writes are split into requests under BigQuery's 10 MB limit and sent in order. If BigQuery rejects specific rows, the error is a `*etllog.WriteError` that names them (by index in the write) and says how many records before them were already stored. The rejected rows are dropped. With retries enabled, only the records not yet stored are sent again.
+
+For Kafka, the client already retries temporary broker errors itself, so `ETLLOG_BATCH_MAX_RETRIES` applies only when the write ran out of time. Other Kafka errors, such as a message too large for the broker, are returned without a resend, so the records in the batch that did go through aren't duplicated.
 
 > Delivery is at-least-once for Kafka and BigQuery: a retried write may produce a duplicate. Deduplicate on `job_name` + `started_at` + `ended_at` if needed.
 
@@ -218,7 +220,7 @@ The main API:
 
 - `Sink`: the interface every destination implements, `Write(ctx, recs...)` and `Close(ctx)`. After `Close`, writes return `ErrClosed`.
 - `NewFileSink`, `NewKafkaSink`, `NewBigQuerySink`: build a destination directly, without env config.
-- `NewBatcher(ctx, sink, BatchOptions{...})`: adds batching (by count, bytes or interval) and retries to any sink. Cancelling `ctx` flushes and closes it.
+- `NewBatcher(ctx, sink, BatchOptions{...})`: adds batching (by count, bytes or interval) and retries to any sink. Cancelling `ctx` flushes and closes it. Without `OnError`, errors from background flushes are returned by `Close`: the first 10, plus a count of the rest.
 - `ConfigFromEnv`, `Config.Open`: build the sink from the environment.
 - `ApplyDefaults`, `ValidateRecord`, `ValidateJobName`, `ParseStatus`, `ParseSystemType`, `ParseTime`: helpers for building records.
 - `BigQuerySchema`: the table schema for the BigQuery sink.

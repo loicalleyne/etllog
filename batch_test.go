@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -537,4 +538,48 @@ func (r *rejectOnce) Write(ctx context.Context, recs ...*etllogpb.JobRun) error 
 		return we
 	}
 	return r.fakeSink.Write(ctx, recs...)
+}
+
+func TestBatcherCapsStoredBackgroundErrors(t *testing.T) {
+	b := NewBatcher(context.Background(), &fakeSink{}, BatchOptions{})
+	for i := range 1000 {
+		b.report(fmt.Errorf("flush %d", i))
+	}
+	b.mu.Lock()
+	n := len(b.errs)
+	b.mu.Unlock()
+	if n > maxStoredErrors {
+		t.Fatalf("stored %d errors, want at most %d", n, maxStoredErrors)
+	}
+	err := b.Close(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "flush 0") || !strings.Contains(err.Error(), "990 more") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// halfThenOK stores the first record of its first Write, then fails the
+// rest with a transient error; later Writes succeed.
+type halfThenOK struct {
+	fakeSink
+	calls int
+}
+
+func (h *halfThenOK) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
+	h.calls++
+	if h.calls == 1 {
+		_ = h.fakeSink.Write(ctx, recs[0])
+		return &WriteError{Written: 1, Err: errors.New("connection reset")}
+	}
+	return h.fakeSink.Write(ctx, recs...)
+}
+
+func TestBatcherRetrySkipsAlreadyWrittenRecords(t *testing.T) {
+	inner := &halfThenOK{}
+	b := NewBatcher(context.Background(), inner, BatchOptions{MaxRetries: 2, RetryBackoff: time.Millisecond})
+	if err := b.Write(context.Background(), rec("a.zero"), rec("a.one"), rec("a.two")); err != nil {
+		t.Fatal(err)
+	}
+	if names := inner.names(); !slices.Equal(names, []string{"a.zero", "a.one", "a.two"}) {
+		t.Fatalf("stored %v, want each record exactly once", names)
+	}
 }

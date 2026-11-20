@@ -67,7 +67,12 @@ func (s *FileSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	if s.closed {
 		return ErrClosed
 	}
-	if _, err := s.f.Write(buf.Bytes()); err != nil {
+	if n, err := s.f.Write(buf.Bytes()); err != nil {
+		if n > 0 && n < buf.Len() {
+			// End the partial line so the next record starts on its own
+			// line. Truncating isn't safe: other processes may append.
+			_, _ = s.f.Write([]byte{'\n'})
+		}
 		return fmt.Errorf("etllog: write file sink: %w", err)
 	}
 	if err := s.f.Sync(); err != nil {

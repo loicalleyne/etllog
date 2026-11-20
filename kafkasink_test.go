@@ -206,3 +206,43 @@ func TestKafkaConfigPlainNeedsTLS(t *testing.T) {
 		t.Fatalf("scram without TLS: %v", err)
 	}
 }
+
+// consumeFor returns every record on topic, waiting until none arrive for 1s.
+func consumeFor(t *testing.T, brokers []string, topic string) []*kgo.Record {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumeTopics(topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	var out []*kgo.Record
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		fs := cl.PollFetches(ctx)
+		cancel()
+		if len(fs.Records()) == 0 {
+			return out
+		}
+		out = append(out, fs.Records()...)
+	}
+}
+
+func TestBatcherDoesNotRetryPermanentKafkaErrors(t *testing.T) {
+	c := fakeKafka(t)
+	s, err := NewKafkaSink(KafkaConfig{Brokers: c.ListenAddrs(), Topic: "etl-logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := NewBatcher(context.Background(), s, BatchOptions{MaxRetries: 3, RetryBackoff: time.Millisecond})
+	huge := rec("a.huge")
+	huge.Message = strings.Repeat("x", 2<<20) // over the 1 MB producer batch limit
+	if err := b.Write(context.Background(), rec("a.one"), huge, rec("a.two")); err == nil {
+		t.Fatal("want error for the oversized record")
+	}
+	if err := b.Close(context.Background()); err != nil {
+		t.Logf("close: %v", err)
+	}
+	if got := consumeFor(t, c.ListenAddrs(), "etl-logs"); len(got) != 2 {
+		t.Fatalf("got %d messages, want 2 (no duplicates from retries)", len(got))
+	}
+}

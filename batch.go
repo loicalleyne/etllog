@@ -60,14 +60,15 @@ type Batcher struct {
 	ctx    context.Context //nolint:containedctx // lifetime context, used for background flushes
 	cancel context.CancelFunc
 
-	mu       sync.Mutex
-	buf      []*etllogpb.JobRun
-	bufBytes int
-	timer    *time.Timer
-	gen      uint64 // bumped on every flush, so a stale timer can tell it is stale
-	closed   bool
-	errs     []error // background errors waiting for Close
-	stopCtx  func() bool
+	mu          sync.Mutex
+	buf         []*etllogpb.JobRun
+	bufBytes    int
+	timer       *time.Timer
+	gen         uint64 // bumped on every flush, so a stale timer can tell it is stale
+	closed      bool
+	errs        []error // background errors waiting for Close
+	droppedErrs int     // background errors beyond maxStoredErrors
+	stopCtx     func() bool
 }
 
 // NewBatcher wraps inner. When ctx is cancelled the Batcher flushes, closes
@@ -133,8 +134,11 @@ func (b *Batcher) Close(ctx context.Context) error {
 	err := b.shutdown(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.droppedErrs > 0 {
+		b.errs = append(b.errs, fmt.Errorf("etllog: ... and %d more background flush errors", b.droppedErrs))
+	}
 	err = errors.Join(append(b.errs, err)...)
-	b.errs = nil
+	b.errs, b.droppedErrs = nil, 0
 	return err
 }
 
@@ -210,33 +214,38 @@ func (b *Batcher) writeWithRetry(ctx context.Context, recs []*etllogpb.JobRun) e
 	for attempt := 0; ; attempt++ {
 		err := b.inner.Write(ctx, recs...)
 		var we *WriteError
-		if errors.As(err, &we) && len(we.Failed) > 0 {
-			// The rest of the request was not applied; drop the bad
-			// records and try the good ones again straight away. Indexes
-			// that don't match a record we sent are ignored; if that leaves
-			// nothing to drop, resending would fail the same way forever.
+		if errors.As(err, &we) && (len(we.Failed) > 0 || we.Written > 0) {
+			// Skip what was stored and drop the rejected records. Indexes
+			// that don't match an unwritten record are ignored; if that
+			// leaves nothing to drop, resending would fail the same way
+			// forever.
+			written := min(max(we.Written, 0), len(recs))
 			bad := make(map[int]bool, len(we.Failed))
 			for _, f := range we.Failed {
-				if f.Index >= 0 && f.Index < len(recs) && !bad[f.Index] {
+				if f.Index >= written && f.Index < len(recs) && !bad[f.Index] {
 					bad[f.Index] = true
 					f.Record = recs[f.Index]
 					rejected = append(rejected, f)
 				}
 			}
-			if len(bad) == 0 {
+			if len(bad) == 0 && written == 0 {
 				return done(err)
 			}
-			keep := make([]*etllogpb.JobRun, 0, len(recs)-len(bad))
-			for i, r := range recs {
+			keep := make([]*etllogpb.JobRun, 0, len(recs)-written-len(bad))
+			for i := written; i < len(recs); i++ {
 				if !bad[i] {
-					keep = append(keep, r)
+					keep = append(keep, recs[i])
 				}
 			}
 			recs = keep
 			if len(recs) == 0 {
 				return done(nil)
 			}
-			continue
+			if len(bad) > 0 {
+				continue // the rest was refused only because of the bad rows
+			}
+			// Only skipped what was written: the remaining error decides.
+			err = we.Err
 		}
 		if err == nil || attempt >= b.opts.MaxRetries || !retryable(err) {
 			return done(err)
@@ -252,8 +261,14 @@ func (b *Batcher) writeWithRetry(ctx context.Context, recs []*etllogpb.JobRun) e
 	}
 }
 
+// permanentError marks a sink error that retrying can't fix.
+type permanentError struct{ error }
+
+func (e permanentError) Unwrap() error { return e.error }
+
 func retryable(err error) bool {
-	return !errors.Is(err, ErrClosed) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+	var p permanentError
+	return !errors.As(err, &p) && !errors.Is(err, ErrClosed) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // report handles an error from a background flush. b.mu must not be held,
@@ -264,6 +279,14 @@ func (b *Batcher) report(err error) {
 		return
 	}
 	b.mu.Lock()
-	b.errs = append(b.errs, err)
+	if len(b.errs) < maxStoredErrors {
+		b.errs = append(b.errs, err)
+	} else {
+		b.droppedErrs++
+	}
 	b.mu.Unlock()
 }
+
+// maxStoredErrors caps the background errors kept for Close when there is
+// no OnError, so a long outage can't grow memory without bound.
+const maxStoredErrors = 10

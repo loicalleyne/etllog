@@ -63,7 +63,8 @@ type Config struct {
 
 // ConfigFromEnv reads configuration with lookup, normally os.LookupEnv.
 func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
-	get := func(k string) string { v, _ := lookup(k); return strings.TrimSpace(v) }
+	raw := func(k string) string { v, _ := lookup(k); return v }
+	get := func(k string) string { return strings.TrimSpace(raw(k)) }
 	c := Config{Sink: get(EnvSink), FilePath: get(EnvFilePath)}
 	var errs []error
 	intVar := func(k string, dst *int) {
@@ -82,7 +83,7 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		Topic:         get(EnvKafkaTopic),
 		SASLMechanism: strings.ToLower(get(EnvKafkaSASLMechanism)),
 		SASLUsername:  get(EnvKafkaSASLUsername),
-		SASLPassword:  get(EnvKafkaSASLPassword),
+		SASLPassword:  raw(EnvKafkaSASLPassword), // spaces may be part of it
 	}
 	c.BigQuery = BigQueryConfig{Project: get(EnvBigQueryProject), Dataset: get(EnvBigQueryDataset), Table: get(EnvBigQueryTable)}
 	for b := range strings.SplitSeq(get(EnvKafkaBrokers), ",") {

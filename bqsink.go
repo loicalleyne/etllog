@@ -49,17 +49,23 @@ type FailedRecord struct {
 	Reason string
 }
 
-// WriteError reports records a destination rejected individually. In
-// BigQuery a request with any bad row appends nothing, so the other records
-// in the call were not written either and can be retried without Failed.
+// WriteError reports a Write that was only partly applied. The first
+// Written records were stored; of the rest, those in Failed were rejected
+// individually and the others were not written and can be resent. (A
+// BigQuery request with any bad row appends nothing, and the BigQuery sink
+// splits large writes into several requests, hence Written.)
 type WriteError struct {
-	Failed []FailedRecord
-	Err    error // request-level error, if any
+	Failed  []FailedRecord
+	Written int
+	Err     error // request-level error, if any
 }
 
 func (e *WriteError) Error() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "etllog: %d record(s) rejected", len(e.Failed))
+	if e.Written > 0 {
+		fmt.Fprintf(&b, " (%d written before them)", e.Written)
+	}
 	for _, f := range e.Failed {
 		fmt.Fprintf(&b, "; record %d (%s): %s", f.Index, f.Record.GetJobName(), f.Reason)
 	}
@@ -88,7 +94,7 @@ func bqRowDescriptor() (protoreflect.MessageDescriptor, error) {
 		msg := &descriptorpb.DescriptorProto{Name: proto.String("JobRunRow")}
 		for i := range src.Fields().Len() {
 			f := src.Fields().Get(i)
-			typ, err := bqProtoType(f)
+			typ, _, err := bqColumn(f)
 			if err != nil {
 				rowDescErr = err
 				return
@@ -115,36 +121,37 @@ func bqRowDescriptor() (protoreflect.MessageDescriptor, error) {
 	return rowDesc, rowDescErr
 }
 
-func bqProtoType(f protoreflect.FieldDescriptor) (descriptorpb.FieldDescriptorProto_Type, error) {
+// bqColumn is the one mapping from a JobRun field to its encoded row type
+// and its table column type, used by both the writer and BigQuerySchema.
+func bqColumn(f protoreflect.FieldDescriptor) (descriptorpb.FieldDescriptorProto_Type, bigquery.FieldType, error) {
 	switch f.Kind() {
 	case protoreflect.StringKind, protoreflect.EnumKind:
-		return descriptorpb.FieldDescriptorProto_TYPE_STRING, nil
+		return descriptorpb.FieldDescriptorProto_TYPE_STRING, bigquery.StringFieldType, nil
 	case protoreflect.Int64Kind:
-		return descriptorpb.FieldDescriptorProto_TYPE_INT64, nil
+		return descriptorpb.FieldDescriptorProto_TYPE_INT64, bigquery.IntegerFieldType, nil
 	case protoreflect.MessageKind:
 		if f.Message().FullName() == tsName {
-			return descriptorpb.FieldDescriptorProto_TYPE_INT64, nil
+			return descriptorpb.FieldDescriptorProto_TYPE_INT64, bigquery.TimestampFieldType, nil
 		}
 	default:
 	}
 	// Fails loudly (and in TestBigQuerySchemaFromProto) when the schema gains
 	// a field type this mapping doesn't cover yet.
-	return 0, fmt.Errorf("etllog: bigquery: no column mapping for field %s (%s)", f.Name(), f.Kind())
+	return 0, "", fmt.Errorf("etllog: bigquery: no column mapping for field %s (%s)", f.Name(), f.Kind())
 }
 
 // BigQuerySchema returns the table schema the BigQuery sink writes to,
-// for creating the table (e.g. bigquery.Table.Create or bq mk).
+// for creating the table (e.g. bigquery.Table.Create or bq mk). It panics
+// if the JobRun proto has a field type with no mapping, which
+// TestBigQuerySchemaFromProto catches before release.
 func BigQuerySchema() bigquery.Schema {
 	src := (&etllogpb.JobRun{}).ProtoReflect().Descriptor()
 	var s bigquery.Schema
 	for i := range src.Fields().Len() {
 		f := src.Fields().Get(i)
-		typ := bigquery.StringFieldType
-		switch {
-		case f.Kind() == protoreflect.Int64Kind:
-			typ = bigquery.IntegerFieldType
-		case f.Kind() == protoreflect.MessageKind && f.Message().FullName() == tsName:
-			typ = bigquery.TimestampFieldType
+		_, typ, err := bqColumn(f)
+		if err != nil {
+			panic(err)
 		}
 		s = append(s, &bigquery.FieldSchema{Name: string(f.Name()), Type: typ, Repeated: f.IsList()})
 	}
@@ -256,8 +263,14 @@ func NewBigQuerySink(ctx context.Context, c BigQueryConfig) (*BigQuerySink, erro
 	return &BigQuerySink{app: &managedAppender{client: client, stream: stream}, rowDesc: desc}, nil
 }
 
-// Write appends recs in one request. If BigQuery rejects some rows, nothing
-// is appended and the error is a *WriteError naming them.
+// maxBQRequestBytes keeps each append under the Storage Write API's 10 MB
+// request limit, leaving room for the request's own overhead.
+const maxBQRequestBytes = 9 << 20
+
+// Write appends recs, split into requests under BigQuery's size limit and
+// sent in order. If BigQuery rejects rows in a request, that request is not
+// appended (earlier ones are), and the error is a *WriteError naming the
+// rejected rows by their index in recs; the caller resends the rest.
 func (s *BigQuerySink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -278,12 +291,27 @@ func (s *BigQuerySink) Write(ctx context.Context, recs ...*etllogpb.JobRun) erro
 	if s.closed {
 		return ErrClosed
 	}
-	rowErrs, err := s.app.appendRows(ctx, rows)
+	for start := 0; start < len(rows); {
+		end, size := start, 0
+		for end < len(rows) && (end == start || size+len(rows[end]) <= maxBQRequestBytes) {
+			size += len(rows[end])
+			end++
+		}
+		if err := s.appendChunk(ctx, recs, rows, start, end); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func (s *BigQuerySink) appendChunk(ctx context.Context, recs []*etllogpb.JobRun, rows [][]byte, start, end int) error {
+	rowErrs, err := s.app.appendRows(ctx, rows[start:end])
 	if len(rowErrs) > 0 {
-		we := &WriteError{Err: err}
+		we := &WriteError{Written: start, Err: err}
 		for _, re := range rowErrs {
-			i := int(re.GetIndex())
-			if i < 0 || i >= len(recs) {
+			i := start + int(re.GetIndex())
+			if i < start || i >= end {
 				continue
 			}
 			we.Failed = append(we.Failed, FailedRecord{Index: i, Record: recs[i], Reason: re.GetMessage()})
@@ -291,7 +319,11 @@ func (s *BigQuerySink) Write(ctx context.Context, recs ...*etllogpb.JobRun) erro
 		return we
 	}
 	if err != nil {
-		return fmt.Errorf("etllog: bigquery append: %w", err)
+		err = fmt.Errorf("etllog: bigquery append: %w", err)
+		if start > 0 { // earlier requests are in: a resend must skip them
+			return &WriteError{Written: start, Err: err}
+		}
+		return err
 	}
 	return nil
 }

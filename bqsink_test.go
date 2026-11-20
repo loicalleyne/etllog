@@ -195,3 +195,82 @@ func TestConfigFromEnvBigQuery(t *testing.T) {
 		t.Fatalf("expected missing dataset and table, got %v", err)
 	}
 }
+
+// sizingAppender records each request's size and rejects row 0 of the given call.
+type sizingAppender struct {
+	fakeAppender
+	sizes    []int
+	rejectIn int // 1-based call number whose row 0 is rejected; 0 = none
+}
+
+func (a *sizingAppender) appendRows(ctx context.Context, rows [][]byte) ([]*storagepb.RowError, error) {
+	n := 0
+	for _, r := range rows {
+		n += len(r)
+	}
+	a.sizes = append(a.sizes, n)
+	if len(a.sizes) == a.rejectIn {
+		return []*storagepb.RowError{{Index: 0, Message: "bad"}}, nil
+	}
+	return a.fakeAppender.appendRows(ctx, rows)
+}
+
+func bigRecs(n int) []*etllogpb.JobRun {
+	out := make([]*etllogpb.JobRun, n)
+	for i := range out {
+		out[i] = rec("a.big")
+		out[i].Message = strings.Repeat("x", 100<<10)
+	}
+	return out
+}
+
+func TestBigQuerySinkSplitsLargeWrites(t *testing.T) {
+	fa := &sizingAppender{}
+	s := newTestBQSink(t, &fa.fakeAppender)
+	s.app = fa
+	recs := bigRecs(250) // ~25 MB
+	if err := s.Write(context.Background(), recs...); err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.sizes) < 3 {
+		t.Fatalf("sent %d requests, want at least 3", len(fa.sizes))
+	}
+	for _, n := range fa.sizes {
+		if n > maxBQRequestBytes {
+			t.Fatalf("request of %d bytes exceeds %d", n, maxBQRequestBytes)
+		}
+	}
+	if len(fa.rows) != 250 {
+		t.Fatalf("appended %d rows, want 250", len(fa.rows))
+	}
+}
+
+func TestBigQuerySinkSplitRejectionIndexesAreWholeCall(t *testing.T) {
+	fa := &sizingAppender{rejectIn: 2}
+	s := newTestBQSink(t, &fa.fakeAppender)
+	s.app = fa
+	recs := bigRecs(250)
+	var we *WriteError
+	if err := s.Write(context.Background(), recs...); !errors.As(err, &we) {
+		t.Fatalf("got %v, want *WriteError", err)
+	}
+	first := len(fa.rows) // rows of chunk 1, all appended
+	if len(we.Failed) != 1 || we.Failed[0].Index != first || we.Failed[0].Record != recs[first] {
+		t.Fatalf("failed %+v, want index %d", we.Failed, first)
+	}
+}
+
+func TestBigQuerySchemaMatchesRowTypes(t *testing.T) {
+	desc, err := bqRowDescriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := (&etllogpb.JobRun{}).ProtoReflect().Descriptor()
+	for _, col := range BigQuerySchema() {
+		f := src.Fields().ByName(protoreflect.Name(col.Name))
+		_, want, err := bqColumn(f)
+		if err != nil || col.Type != want || desc.Fields().ByName(f.Name()) == nil {
+			t.Errorf("%s: schema %s, mapping %s, %v", col.Name, col.Type, want, err)
+		}
+	}
+}

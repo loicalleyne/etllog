@@ -139,7 +139,14 @@ func (s *KafkaSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("etllog: kafka produce: %w", err)
+		err = fmt.Errorf("etllog: kafka produce: %w", err)
+		// franz-go retries transient errors itself until ctx ends, so any
+		// other failure is permanent: resending would only duplicate the
+		// records that were delivered.
+		if ctx.Err() == nil {
+			return permanentError{err}
+		}
+		return err
 	}
 	return nil
 }

@@ -219,3 +219,16 @@ func TestParseTime(t *testing.T) {
 		t.Fatalf("want error naming the source and format, got %v", err)
 	}
 }
+
+func TestConfigFromEnvKeepsPasswordSpaces(t *testing.T) {
+	c, err := ConfigFromEnv(env(map[string]string{
+		"ETLLOG_SINK": "kafka", "ETLLOG_KAFKA_BROKERS": "a:9092", "ETLLOG_KAFKA_TOPIC": "t", "ETLLOG_KAFKA_TLS": "true",
+		"ETLLOG_KAFKA_SASL_MECHANISM": "plain", "ETLLOG_KAFKA_SASL_USERNAME": "u", "ETLLOG_KAFKA_SASL_PASSWORD": " p w ",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kafka.SASLPassword != " p w " {
+		t.Fatalf("password %q, want spaces kept", c.Kafka.SASLPassword)
+	}
+}
