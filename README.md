@@ -107,7 +107,7 @@ The whole run is bounded by `ETLLOG_TIMEOUT`, so a destination that is down make
 | `ETLLOG_KAFKA_BROKERS` | Comma-separated `host:port` |
 | `ETLLOG_KAFKA_TOPIC` | Topic |
 | `ETLLOG_KAFKA_TLS` | `true` to connect over TLS (system CAs) |
-| `ETLLOG_KAFKA_SASL_MECHANISM` | `plain`, `scram-sha-256` or `scram-sha-512` |
+| `ETLLOG_KAFKA_SASL_MECHANISM` | `plain`, `scram-sha-256` or `scram-sha-512`. `plain` requires `ETLLOG_KAFKA_TLS=true`, since it sends the password unencrypted. |
 | `ETLLOG_KAFKA_SASL_USERNAME`, `ETLLOG_KAFKA_SASL_PASSWORD` | SASL credentials |
 | **BigQuery** | |
 | `ETLLOG_BIGQUERY_PROJECT`, `ETLLOG_BIGQUERY_DATASET`, `ETLLOG_BIGQUERY_TABLE` | Target table |

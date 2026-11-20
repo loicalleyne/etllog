@@ -76,7 +76,7 @@ Environment (flags override):
   ETLLOG_KAFKA_BROKERS         kafka sink: comma-separated host:port
   ETLLOG_KAFKA_TOPIC           kafka sink: topic
   ETLLOG_KAFKA_TLS             kafka sink: true to use TLS
-  ETLLOG_KAFKA_SASL_MECHANISM  kafka sink: plain | scram-sha-256 | scram-sha-512
+  ETLLOG_KAFKA_SASL_MECHANISM  kafka sink: plain (needs TLS) | scram-sha-256 | scram-sha-512
   ETLLOG_KAFKA_SASL_USERNAME   kafka sink: SASL username
   ETLLOG_KAFKA_SASL_PASSWORD   kafka sink: SASL password
   ETLLOG_BIGQUERY_PROJECT      bigquery sink: project (credentials: Application Default Credentials)

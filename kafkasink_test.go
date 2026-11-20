@@ -3,6 +3,7 @@ package etllog
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,4 +190,19 @@ func TestConfigOpenKafka(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumeAll(t, c.ListenAddrs(), "etl-logs", 1)
+}
+
+func TestKafkaConfigPlainNeedsTLS(t *testing.T) {
+	c := KafkaConfig{Brokers: []string{"b:9092"}, Topic: "t", SASLMechanism: SASLPlain, SASLUsername: "u", SASLPassword: "p"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), EnvKafkaTLS) {
+		t.Fatalf("plain without TLS: got %v, want an error naming %s", err, EnvKafkaTLS)
+	}
+	c.TLS = true
+	if err := c.Validate(); err != nil {
+		t.Fatalf("plain with TLS: %v", err)
+	}
+	c.TLS, c.SASLMechanism = false, SASLScramSHA256 // SCRAM never sends the password itself
+	if err := c.Validate(); err != nil {
+		t.Fatalf("scram without TLS: %v", err)
+	}
 }

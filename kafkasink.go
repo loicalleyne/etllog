@@ -30,6 +30,7 @@ type KafkaConfig struct {
 	// TLS dials brokers over TLS using the system root CAs.
 	TLS bool
 	// SASLMechanism is empty (no auth), plain, scram-sha-256 or scram-sha-512.
+	// plain requires TLS, since it sends the password unencrypted.
 	SASLMechanism string
 	SASLUsername  string
 	SASLPassword  string //nolint:gosec // config field, not a hard-coded credential
@@ -52,6 +53,11 @@ func (c KafkaConfig) Validate() error {
 	case SASLPlain, SASLScramSHA256, SASLScramSHA512:
 		if c.SASLUsername == "" || c.SASLPassword == "" {
 			errs = append(errs, fmt.Errorf("%s and %s are required with SASL", EnvKafkaSASLUsername, EnvKafkaSASLPassword))
+		}
+		// PLAIN sends the password as-is; without TLS anyone on the path can read it.
+		if c.SASLMechanism == SASLPlain && !c.TLS {
+			errs = append(errs, fmt.Errorf("%s=%s sends the password unencrypted: set %s=true, or use %s or %s",
+				EnvKafkaSASLMechanism, SASLPlain, EnvKafkaTLS, SASLScramSHA256, SASLScramSHA512))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("%s=%q: want %s, %s or %s", EnvKafkaSASLMechanism, c.SASLMechanism, SASLPlain, SASLScramSHA256, SASLScramSHA512))
