@@ -24,7 +24,9 @@ import (
 func TestLiveBigQuerySink(t *testing.T) {
 	project, dataset := os.Getenv("ETLLOG_TEST_BIGQUERY_PROJECT"), os.Getenv("ETLLOG_TEST_BIGQUERY_DATASET")
 	if project == "" || dataset == "" {
-		t.Skip("set ETLLOG_TEST_BIGQUERY_PROJECT and ETLLOG_TEST_BIGQUERY_DATASET")
+		// Fail rather than skip: -tags live means a live run was asked for,
+		// and a skip would let `make test-live` report ok without testing.
+		t.Fatal("set ETLLOG_TEST_BIGQUERY_PROJECT and ETLLOG_TEST_BIGQUERY_DATASET")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
