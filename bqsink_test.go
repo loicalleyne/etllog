@@ -3,6 +3,7 @@ package etllog
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +273,16 @@ func TestBigQuerySchemaMatchesRowTypes(t *testing.T) {
 		if err != nil || col.Type != want || desc.Fields().ByName(f.Name()) == nil {
 			t.Errorf("%s: schema %s, mapping %s, %v", col.Name, col.Type, want, err)
 		}
+	}
+}
+
+func TestStreamCloseErrIgnoresNormalEOF(t *testing.T) {
+	// managedwriter's ManagedStream.Close returns io.EOF after a normal close.
+	if err := streamCloseErr(io.EOF); err != nil {
+		t.Fatalf("io.EOF is a normal close, got %v", err)
+	}
+	boom := errors.New("boom")
+	if err := streamCloseErr(boom); !errors.Is(err, boom) {
+		t.Fatalf("got %v, want real errors kept", err)
 	}
 }

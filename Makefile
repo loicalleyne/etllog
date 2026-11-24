@@ -14,7 +14,7 @@ test: ## Run tests (PKG=./<pkg>/... to narrow; default ./...)
 	go test $(PKG)
 
 test-live: ## Run live-service tests; fails unless ETLLOG_TEST_BIGQUERY_PROJECT/_DATASET are set (and ADC credentials)
-	go test -tags live -count=1 -run Live $(PKG)
+	go test -v -tags live -count=1 -run Live $(PKG)
 
 fmt: ## Format code with gofumpt
 	gofumpt -w .

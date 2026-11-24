@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -218,7 +219,16 @@ func (a *managedAppender) appendRows(ctx context.Context, rows [][]byte) ([]*sto
 }
 
 func (a *managedAppender) close() error {
-	return errors.Join(a.stream.Close(), a.client.Close())
+	return errors.Join(streamCloseErr(a.stream.Close()), a.client.Close())
+}
+
+// streamCloseErr drops the io.EOF that ManagedStream.Close returns after a
+// normal close (managedwriter marks a closed stream's error as io.EOF).
+func streamCloseErr(err error) error {
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }
 
 // BigQuerySink appends records to a table through the Storage Write API
