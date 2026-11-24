@@ -47,9 +47,11 @@ func TestLiveBigQuerySink(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := int64(7)
+	// Microsecond precision: BigQuery TIMESTAMP stores no finer.
+	started := time.Date(2026, 11, 24, 10, 30, 15, 123456000, time.UTC)
 	r := &etllogpb.JobRun{
 		JobName: "live.bq.test", Status: etllogpb.Status_STATUS_SUCCESS,
-		SourceType: etllogpb.SystemType_SYSTEM_TYPE_GCS, StartedAt: timestamppb.Now(),
+		SourceType: etllogpb.SystemType_SYSTEM_TYPE_GCS, StartedAt: timestamppb.New(started),
 		RowsAffected: &rows, Tags: []string{"Control"},
 	}
 	if err := s.Write(ctx, r); err != nil {
@@ -59,7 +61,7 @@ func TestLiveBigQuerySink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	q := bq.Query(fmt.Sprintf("SELECT job_name, status, source_type, rows_affected, bytes_moved FROM `%s.%s.%s`", project, dataset, tableID))
+	q := bq.Query(fmt.Sprintf("SELECT job_name, status, source_type, rows_affected, bytes_moved, started_at, ended_at, tags FROM `%s.%s.%s`", project, dataset, tableID))
 	it, err := q.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +72,16 @@ func TestLiveBigQuerySink(t *testing.T) {
 	}
 	if got[0] != "live.bq.test" || got[1] != "STATUS_SUCCESS" || got[2] != "SYSTEM_TYPE_GCS" || got[3] != int64(7) || got[4] != nil {
 		t.Fatalf("got row %v", got)
+	}
+	// The sink writes Timestamps as int64 micros into a TIMESTAMP column.
+	if ts, ok := got[5].(time.Time); !ok || !ts.Equal(started) {
+		t.Fatalf("started_at = %v, want %v", got[5], started)
+	}
+	if got[6] != nil {
+		t.Fatalf("ended_at = %v, want NULL", got[6])
+	}
+	if tags, ok := got[7].([]bigquery.Value); !ok || len(tags) != 1 || tags[0] != "Control" {
+		t.Fatalf("tags = %v, want [Control]", got[7])
 	}
 	if err := it.Next(&got); err != iterator.Done {
 		t.Fatalf("expected one row, got more (err=%v)", err)
