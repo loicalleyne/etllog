@@ -238,6 +238,7 @@ make test       # PKG=./<pkg>/... to narrow
 make check      # gofumpt check, buf lint, golangci-lint, tests: run before committing
 make proto      # after editing the .proto: lint + regenerate etllogpb/
 make test-live  # live BigQuery test; fails unless ETLLOG_TEST_BIGQUERY_PROJECT / _DATASET are set
+                # ETLLOG_TEST_KEEP_TABLE=1 keeps its table (name is logged) instead of deleting it
 ```
 
 Unit tests need no external services. Kafka tests run against an in-process fake cluster (`kfake`). See [AGENTS.md](AGENTS.md) for conventions.

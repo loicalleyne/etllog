@@ -4,7 +4,9 @@
 //
 //	ETLLOG_TEST_BIGQUERY_PROJECT=... ETLLOG_TEST_BIGQUERY_DATASET=... go test -tags live -run Live ./
 //
-// The dataset must exist; the test creates and deletes its own table.
+// The dataset must exist; the test creates and deletes its own table. Set
+// ETLLOG_TEST_KEEP_TABLE=1 to keep it for inspection: the test logs its
+// name, and you delete it yourself.
 package etllog
 
 import (
@@ -40,7 +42,11 @@ func TestLiveBigQuerySink(t *testing.T) {
 	if err := tbl.Create(ctx, &bigquery.TableMetadata{Schema: BigQuerySchema()}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tbl.Delete(context.Background()) })
+	if os.Getenv("ETLLOG_TEST_KEEP_TABLE") == "1" {
+		t.Logf("keeping table %s.%s.%s (ETLLOG_TEST_KEEP_TABLE=1); delete it yourself", project, dataset, tableID)
+	} else {
+		t.Cleanup(func() { _ = tbl.Delete(context.Background()) })
+	}
 
 	s, err := NewBigQuerySink(ctx, BigQueryConfig{Project: project, Dataset: dataset, Table: tableID})
 	if err != nil {
