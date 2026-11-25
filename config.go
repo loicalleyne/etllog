@@ -51,14 +51,16 @@ const (
 	SinkBigQuery = "bigquery"
 )
 
-// Config selects and configures a sink. Build it with ConfigFromEnv, then
-// override fields (e.g. from CLI flags) before calling Open.
+// Config selects and configures a sink. Build it with ConfigFromEnv and
+// override fields (e.g. from CLI flags), or fill it in directly; either way,
+// Open validates it first. Validation errors name the matching env vars.
 type Config struct {
 	Sink     string
 	FilePath string
 	Kafka    KafkaConfig
 	BigQuery BigQueryConfig
 	// Timeout bounds a whole CLI run: writing, flushing and closing.
+	// ConfigFromEnv defaults it to DefaultTimeout. Open ignores it.
 	Timeout time.Duration
 	Batch   BatchOptions
 }
@@ -200,7 +202,10 @@ const DefaultTimeout = 30 * time.Second
 //     its start with `export ETLLOG_STARTED_AT=$(etllog now)`;
 //   - execution_environment with the machine's hostname.
 //
-// Fields already set are never changed. lookup is usually os.LookupEnv.
+// Fields already set are never changed. lookup is usually os.LookupEnv; pass
+// one that always returns false to read nothing from the environment. The
+// hostname default doesn't use lookup: set ExecutionEnvironment to override it.
+// Sinks and Config.Open never call ApplyDefaults; callers must do it.
 func ApplyDefaults(r *etllogpb.JobRun, lookup func(string) (string, bool)) error {
 	if r.GetStartedAt() == nil {
 		if v, ok := lookup(EnvStartedAt); ok && v != "" {

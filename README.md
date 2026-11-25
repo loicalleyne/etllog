@@ -210,18 +210,34 @@ func main() {
 		log.Fatal(err)
 	}
 	if err := sink.Write(ctx, rec); err != nil { // validates rec first
-
 		log.Print(err)
 	}
 }
 ```
+
+### Configuring without environment variables
+
+`Config` is a plain struct, so it can be built in code instead of with `ConfigFromEnv`. `Open` validates it the same way:
+
+```go
+cfg := etllog.Config{
+	Sink:  etllog.SinkKafka,
+	Kafka: etllog.KafkaConfig{Brokers: []string{"broker:9092"}, Topic: "etl-logs", TLS: true},
+	Batch: etllog.BatchOptions{MaxRecords: 500, FlushInterval: 5 * time.Second},
+}
+sink, err := cfg.Open(ctx)
+```
+
+- `Timeout` is left at zero. Only `ConfigFromEnv` sets it to `DefaultTimeout`, and `Open` doesn't use it.
+- Validation errors name the matching env var (for example `ETLLOG_FILE_PATH is required ...`).
+- The library never calls `ApplyDefaults`, so it only runs if you call it. To take nothing from the environment, pass a lookup that finds nothing: `etllog.ApplyDefaults(rec, func(string) (string, bool) { return "", false })`. `execution_environment` still defaults to the hostname. Set it on the record to use a different value.
 
 The main API:
 
 - `Sink`: the interface every destination implements, `Write(ctx, recs...)` and `Close(ctx)`. `Write` checks every record with `ValidateRecord` first; if one is invalid, nothing is written. After `Close`, writes return `ErrClosed`.
 - `NewFileSink`, `NewKafkaSink`, `NewBigQuerySink`: build a destination directly, without env config.
 - `NewBatcher(ctx, sink, BatchOptions{...})`: adds batching (by count, bytes or interval) and retries to any sink. Cancelling `ctx` flushes and closes it. Without `OnError`, errors from background flushes are returned by `Close`: the first 10, plus a count of the rest.
-- `ConfigFromEnv`, `Config.Open`: build the sink from the environment.
+- `ConfigFromEnv`, `Config.Open`: build the sink from the environment, or from a `Config` built in code.
 - `ApplyDefaults`, `ValidateRecord`, `ValidateJobName`, `ParseStatus`, `ParseSystemType`, `ParseTime`: helpers for building records.
 - `BigQuerySchema`: the table schema for the BigQuery sink.
 
