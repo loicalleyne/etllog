@@ -478,6 +478,24 @@ func TestBatcherCopiesBufferedRecords(t *testing.T) {
 	}
 }
 
+func TestBatcherFlushTimeoutUnblocksWrite(t *testing.T) {
+	h := &hangSink{started: make(chan struct{}, 1)}
+	b := NewBatcher(context.Background(), h, BatchOptions{FlushInterval: time.Millisecond, FlushTimeout: 50 * time.Millisecond})
+	mustWrite(t, b, rec("a.one"))
+	<-h.started // interval flush is stuck, holding the lock
+	done := make(chan error, 1)
+	go func() { done <- b.Write(context.Background(), rec("a.two")) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Write still blocked 5s after a 50ms flush timeout")
+	}
+	closeWithin(t, b) // reports the timed-out flush (and the stuck second one)
+}
+
 func TestBatcherCloseDeadlineStopsStuckCancelFlush(t *testing.T) {
 	h := &hangSink{started: make(chan struct{}, 1)}
 	ctx, cancelRun := context.WithCancel(context.Background())

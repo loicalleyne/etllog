@@ -154,15 +154,15 @@ func TestValidateRecord(t *testing.T) {
 func TestConfigFromEnvRetry(t *testing.T) {
 	c, err := ConfigFromEnv(env(map[string]string{
 		"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x",
-		"ETLLOG_BATCH_MAX_RETRIES": "4", "ETLLOG_BATCH_RETRY_BACKOFF": "250ms", "ETLLOG_BATCH_RETRY_MAX_BACKOFF": "5s",
+		"ETLLOG_BATCH_MAX_RETRIES": "4", "ETLLOG_BATCH_RETRY_BACKOFF": "250ms", "ETLLOG_BATCH_RETRY_MAX_BACKOFF": "5s", "ETLLOG_BATCH_FLUSH_TIMEOUT": "7s",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Batch.MaxRetries != 4 || c.Batch.RetryBackoff != 250*time.Millisecond || c.Batch.RetryMaxBackoff != 5*time.Second {
+	if c.Batch.MaxRetries != 4 || c.Batch.RetryBackoff != 250*time.Millisecond || c.Batch.RetryMaxBackoff != 5*time.Second || c.Batch.FlushTimeout != 7*time.Second {
 		t.Fatalf("got %+v", c.Batch)
 	}
-	for _, kv := range [][2]string{{"ETLLOG_BATCH_MAX_RETRIES", "-1"}, {"ETLLOG_BATCH_RETRY_BACKOFF", "soon"}, {"ETLLOG_BATCH_RETRY_MAX_BACKOFF", "-1s"}} {
+	for _, kv := range [][2]string{{"ETLLOG_BATCH_MAX_RETRIES", "-1"}, {"ETLLOG_BATCH_RETRY_BACKOFF", "soon"}, {"ETLLOG_BATCH_RETRY_MAX_BACKOFF", "-1s"}, {"ETLLOG_BATCH_FLUSH_TIMEOUT", "-1s"}} {
 		if _, err := ConfigFromEnv(env(map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x", kv[0]: kv[1]})); err == nil {
 			t.Errorf("%s=%s: expected error", kv[0], kv[1])
 		}

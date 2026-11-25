@@ -88,6 +88,7 @@ Environment (flags override):
   ETLLOG_BATCH_MAX_RETRIES     retry a failed write this many times (0 = off)
   ETLLOG_BATCH_RETRY_BACKOFF   first retry delay, doubling each time (default 500ms)
   ETLLOG_BATCH_RETRY_MAX_BACKOFF  retry delay cap (default 30s)
+  ETLLOG_BATCH_FLUSH_TIMEOUT   max time for an interval flush, incl. retries (default 30s)
 
 execution_environment defaults to this machine's hostname.
 

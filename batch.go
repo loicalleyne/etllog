@@ -36,6 +36,11 @@ type BatchOptions struct {
 	// following one up to RetryMaxBackoff. Defaults: 500ms and 30s.
 	RetryBackoff    time.Duration
 	RetryMaxBackoff time.Duration
+	// FlushTimeout bounds a flush not triggered by a Write call (interval or
+	// context cancellation), retries included. Such a flush holds the
+	// Batcher's lock, so without a bound a destination that is down would
+	// block every Write until Close. Default: 30s.
+	FlushTimeout time.Duration
 	// OnError, if set, receives errors from flushes not triggered by a
 	// Write call (interval, context cancellation). If nil, those errors are
 	// kept and returned by Close.
@@ -78,7 +83,10 @@ func NewBatcher(ctx context.Context, inner Sink, opts BatchOptions) *Batcher {
 	b := &Batcher{inner: inner, opts: opts}
 	b.ctx, b.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	b.stopCtx = context.AfterFunc(ctx, func() {
-		if err := b.shutdown(b.ctx); err != nil {
+		fctx, cancel := b.backgroundCtx()
+		err := b.shutdown(fctx)
+		cancel()
+		if err != nil {
 			b.report(err)
 		}
 	})
@@ -159,13 +167,24 @@ func (b *Batcher) startTimerLocked() {
 		b.mu.Lock()
 		var err error
 		if !b.closed && b.gen == gen {
-			err = b.flushLocked(b.ctx)
+			fctx, cancel := b.backgroundCtx()
+			err = b.flushLocked(fctx)
+			cancel()
 		}
 		b.mu.Unlock()
 		if err != nil {
 			b.report(err)
 		}
 	})
+}
+
+// backgroundCtx bounds a flush not triggered by a Write call.
+func (b *Batcher) backgroundCtx() (context.Context, context.CancelFunc) {
+	d := b.opts.FlushTimeout
+	if d <= 0 {
+		d = defaultFlushTimeout
+	}
+	return context.WithTimeout(b.ctx, d)
 }
 
 // flushLocked sends the buffer to inner and empties it. b.mu must be held,
@@ -190,6 +209,7 @@ func (b *Batcher) flushLocked(ctx context.Context) error {
 const (
 	defaultRetryBackoff    = 500 * time.Millisecond
 	defaultRetryMaxBackoff = 30 * time.Second
+	defaultFlushTimeout    = 30 * time.Second
 )
 
 // writeWithRetry writes recs to inner, retrying transient failures with

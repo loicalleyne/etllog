@@ -118,6 +118,7 @@ The whole run is bounded by `ETLLOG_TIMEOUT`, so a destination that is down make
 | `ETLLOG_BATCH_MAX_RETRIES` | Retry a failed write this many times (default `0`) |
 | `ETLLOG_BATCH_RETRY_BACKOFF` | First retry delay, doubling each time (default `500ms`) |
 | `ETLLOG_BATCH_RETRY_MAX_BACKOFF` | Maximum retry delay (default `30s`) |
+| `ETLLOG_BATCH_FLUSH_TIMEOUT` | Maximum time for a flush started by the interval timer or by cancellation, retries included (default `30s`). While such a flush runs, `Write` calls wait, so this bounds how long a destination outage can block them. |
 
 With no batch limits set, each record is sent immediately. Retries work with or without batching.
 

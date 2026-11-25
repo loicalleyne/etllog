@@ -27,6 +27,7 @@ const (
 	EnvBatchMaxRetries      = "ETLLOG_BATCH_MAX_RETRIES"       // integer >= 0, retries after the first attempt
 	EnvBatchRetryBackoff    = "ETLLOG_BATCH_RETRY_BACKOFF"     // Go duration, first retry delay (default 500ms)
 	EnvBatchRetryMaxBackoff = "ETLLOG_BATCH_RETRY_MAX_BACKOFF" // Go duration, delay cap (default 30s)
+	EnvBatchFlushTimeout    = "ETLLOG_BATCH_FLUSH_TIMEOUT"     // Go duration, bounds a background flush (default 30s)
 
 	EnvKafkaBrokers       = "ETLLOG_KAFKA_BROKERS"        // comma-separated host:port
 	EnvKafkaTopic         = "ETLLOG_KAFKA_TOPIC"          // topic to produce to
@@ -122,6 +123,7 @@ func ConfigFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	durVar(EnvBatchFlushInterval, &c.Batch.FlushInterval)
 	durVar(EnvBatchRetryBackoff, &c.Batch.RetryBackoff)
 	durVar(EnvBatchRetryMaxBackoff, &c.Batch.RetryMaxBackoff)
+	durVar(EnvBatchFlushTimeout, &c.Batch.FlushTimeout)
 	errs = append(errs, c.Validate())
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("etllog: config: %w", err)
@@ -150,7 +152,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%s=%q: want %s, %s or %s", EnvSink, c.Sink, SinkFile, SinkKafka, SinkBigQuery)
 	}
 	if c.Batch.MaxRecords < 0 || c.Batch.MaxBytes < 0 || c.Batch.FlushInterval < 0 ||
-		c.Batch.MaxRetries < 0 || c.Batch.RetryBackoff < 0 || c.Batch.RetryMaxBackoff < 0 {
+		c.Batch.MaxRetries < 0 || c.Batch.RetryBackoff < 0 || c.Batch.RetryMaxBackoff < 0 || c.Batch.FlushTimeout < 0 {
 		return errors.New("batch limits and retry settings must not be negative")
 	}
 	return nil
