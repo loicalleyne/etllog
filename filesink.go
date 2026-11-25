@@ -72,6 +72,9 @@ func (s *FileSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 			// End the partial line so the next record starts on its own
 			// line. Truncating isn't safe: other processes may append.
 			_, _ = s.f.Write([]byte{'\n'})
+			// Some records are already in the file: a resend would
+			// duplicate them, so tell the Batcher not to retry.
+			return permanentError{fmt.Errorf("etllog: write file sink: partial write: %w", err)}
 		}
 		return fmt.Errorf("etllog: write file sink: %w", err)
 	}

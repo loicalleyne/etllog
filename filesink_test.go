@@ -228,8 +228,8 @@ func TestFileSinkPartialWriteDoesNotCorruptNextRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.f = &shortFile{syncFile: s.f}
-	if err := s.Write(context.Background(), rec("a.lost")); err == nil {
-		t.Fatal("want error from the short write")
+	if err := s.Write(context.Background(), rec("a.lost")); err == nil || retryable(err) {
+		t.Fatalf("want a non-retryable error from the short write, got %v", err)
 	}
 	mustWrite(t, s, rec("a.kept"))
 	if err := s.Close(context.Background()); err != nil {
