@@ -77,7 +77,7 @@ When a field is not given explicitly:
 |------|---------|
 | `-job-name` | **Required.** Lowercase dot-separated name, e.g. `sales.pg_to_bq.orders` (`[a-z0-9_-]` segments, max 128 bytes) |
 | `-status` | **Required.** `success`, `error` (job crashed), `fail` (data rejected), `skip` |
-| `-source-type`, `-dest-type` | `postgresql`, `kafka`, `gcs`, `snowflake`, `bigquery`, `file` |
+| `-source-type`, `-dest-type` | `postgresql`, `kafka`, `gcs`, `snowflake`, `bigquery`, `file`, `s3` |
 | `-source-uri`, `-dest-uri` | e.g. `public.orders`, `gs://bucket/path`, `project.dataset.table` |
 | `-started-at`, `-ended-at` | RFC 3339 timestamps. `started_at` must not be after `ended_at`. |
 | `-rows-affected`, `-bytes-moved` | Counts. They are omitted (NULL) unless passed, and must not be negative. |
@@ -214,6 +214,24 @@ func main() {
 	}
 }
 ```
+
+### Populating a `JobRun`
+
+`etllogpb.JobRun` is the generated type from [`jobrun.proto`](proto/etllog/v1/jobrun.proto). Set the fields directly. Leave a field at its zero value to store it as NULL.
+
+| Go field | Type | Notes |
+|----------|------|-------|
+| `JobName` | `string` | **Required.** Lowercase dot-separated, `[a-z0-9_-]` segments, max 128 bytes (`ValidateJobName`) |
+| `Status` | `etllogpb.Status` | **Required.** `etllogpb.Status_STATUS_` + `SUCCESS`, `ERROR` (job crashed), `FAIL` (data rejected) or `SKIP` |
+| `SourceType`, `DestType` | `etllogpb.SystemType` | `etllogpb.SystemType_SYSTEM_TYPE_` + `POSTGRESQL`, `KAFKA`, `GCS`, `SNOWFLAKE`, `BIGQUERY`, `FILE` or `S3`, e.g. `etllogpb.SystemType_SYSTEM_TYPE_GCS` |
+| `SourceUri`, `DestUri` | `string` | e.g. `public.orders`, `gs://bucket/path`, `project.dataset.table` |
+| `StartedAt`, `EndedAt` | `*timestamppb.Timestamp` | `timestamppb.New(t)` / `timestamppb.Now()`. `StartedAt` must not be after `EndedAt`. Unlike the CLI, the library does not default `EndedAt` to now. |
+| `RowsAffected`, `BytesMoved` | `*int64` | `proto.Int64(n)`. nil is NULL, which is different from 0. Must not be negative. |
+| `Message` | `string` | Free text or JSON |
+| `Tags` | `[]string` | |
+| `ServiceAccount`, `ExecutionEnvironment` | `string` | Who ran the job and where |
+
+To turn strings from config or arguments into enums, use `etllog.ParseStatus("fail")` and `etllog.ParseSystemType("postgresql")`. For RFC 3339 strings, use `etllog.ParseTime(name, s)`. Call `etllog.ValidateRecord(rec)` to check a record early. `Write` runs the same checks itself.
 
 ### Configuring without environment variables
 
