@@ -10,6 +10,8 @@ import (
 
 	"cloud.google.com/go/bigquery"
 	"cloud.google.com/go/bigquery/storage/apiv1/storagepb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -85,6 +87,19 @@ func newTestBQSink(t *testing.T, fa *fakeAppender) *BigQuerySink {
 		t.Fatal(err)
 	}
 	return &BigQuerySink{app: fa, rowDesc: desc}
+}
+
+func TestBigQueryConfigErrorsAreNotRetried(t *testing.T) {
+	for _, tc := range []struct {
+		code  codes.Code
+		retry bool
+	}{{codes.NotFound, false}, {codes.PermissionDenied, false}, {codes.InvalidArgument, false}, {codes.Unauthenticated, false}, {codes.Unavailable, true}} {
+		s := newTestBQSink(t, &fakeAppender{err: status.Error(tc.code, "boom")})
+		err := s.Write(context.Background(), rec("a.one"))
+		if err == nil || retryable(err) != tc.retry {
+			t.Errorf("%v: err = %v, retryable = %v, want %v", tc.code, err, retryable(err), tc.retry)
+		}
+	}
 }
 
 func TestBigQuerySinkEncodesRows(t *testing.T) {

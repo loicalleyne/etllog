@@ -11,6 +11,8 @@ import (
 	"cloud.google.com/go/bigquery"
 	"cloud.google.com/go/bigquery/storage/apiv1/storagepb"
 	"cloud.google.com/go/bigquery/storage/managedwriter"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -329,13 +331,29 @@ func (s *BigQuerySink) appendChunk(ctx context.Context, recs []*etllogpb.JobRun,
 		return we
 	}
 	if err != nil {
+		permanent := !bqRetryable(err)
 		err = fmt.Errorf("etllog: bigquery append: %w", err)
+		if permanent {
+			err = permanentError{err}
+		}
 		if start > 0 { // earlier requests are in: a resend must skip them
 			return &WriteError{Written: start, Err: err}
 		}
 		return err
 	}
 	return nil
+}
+
+// bqRetryable reports false for errors a resend can't fix: a wrong table
+// name, missing permissions, bad credentials or a schema mismatch. Retrying
+// those would only make the caller wait out its timeout.
+func bqRetryable(err error) bool {
+	switch status.Code(err) {
+	case codes.NotFound, codes.PermissionDenied, codes.InvalidArgument, codes.Unauthenticated:
+		return false
+	default:
+		return true
+	}
 }
 
 // Close closes the stream and client. Writes are synchronous, so there is
