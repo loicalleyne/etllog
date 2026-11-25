@@ -74,20 +74,31 @@ type Batcher struct {
 	errs        []error // background errors waiting for Close
 	droppedErrs int     // background errors beyond maxStoredErrors
 	stopCtx     func() bool
+	// cancelDone is closed once the ctx-cancel callback has finished (or
+	// can no longer run), so Close sees the error that callback reports.
+	cancelDone chan struct{}
+	cancelOnce sync.Once
 }
+
+func (b *Batcher) markCancelDone() { b.cancelOnce.Do(func() { close(b.cancelDone) }) }
 
 // NewBatcher wraps inner. When ctx is cancelled the Batcher flushes, closes
 // inner and rejects further writes, so a cancelled CLI run doesn't drop
 // records. The Batcher owns inner: closing the Batcher closes inner.
 func NewBatcher(ctx context.Context, inner Sink, opts BatchOptions) *Batcher {
-	b := &Batcher{inner: inner, opts: opts}
+	b := &Batcher{inner: inner, opts: opts, cancelDone: make(chan struct{})}
 	b.ctx, b.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	b.stopCtx = context.AfterFunc(ctx, func() {
 		fctx, cancel := b.backgroundCtx()
 		err := b.shutdown(fctx)
 		cancel()
-		if err != nil {
-			b.report(err)
+		if err != nil && b.opts.OnError == nil {
+			b.report(err) // stored for Close, so Close must wait for it
+		}
+		// Release Close before calling OnError: OnError may call Close.
+		b.markCancelDone()
+		if err != nil && b.opts.OnError != nil {
+			b.opts.OnError(err)
 		}
 	})
 	return b
@@ -137,9 +148,15 @@ func (b *Batcher) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 // Calling Close again is a no-op. When ctx ends, background flushes still in
 // progress are abandoned too, so Close returns close to its deadline.
 func (b *Batcher) Close(ctx context.Context) error {
-	b.stopCtx()
 	defer b.cancel() // closed: no background flush may run any more
 	defer context.AfterFunc(ctx, b.cancel)()
+	if b.stopCtx() {
+		b.markCancelDone() // the callback will never run
+	}
+	// If the callback already started, wait for it to report its error,
+	// or Close could return nil while that error is still on its way.
+	// The ctx deadline cancels b.ctx (above), which bounds this wait.
+	<-b.cancelDone
 	err := b.shutdown(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()

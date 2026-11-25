@@ -508,6 +508,78 @@ func TestBatcherCloseDeadlineStopsStuckCancelFlush(t *testing.T) {
 	closeWithin(t, b)
 }
 
+// gateSink blocks Write until release is closed, then fails.
+type gateSink struct{ started, release chan struct{} }
+
+func (g *gateSink) Write(context.Context, ...*etllogpb.JobRun) error {
+	close(g.started)
+	<-g.release
+	return errors.New("destination down")
+}
+func (g *gateSink) Close(context.Context) error { return nil }
+
+// A Close racing the ctx-cancel flush must still return that flush's error.
+// synctest.Wait returns only once every goroutine is blocked on a channel:
+// the flush on release and Close on the Batcher's cancelDone. So Close is
+// known to be waiting before the flush is let go, with no sleep. If Close
+// stopped waiting it would block on the mutex instead, which synctest.Wait
+// never treats as idle, so a real-time limit turns that hang into a failure.
+func TestBatcherCloseReturnsCancelFlushError(t *testing.T) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		synctest.Test(t, testCloseReturnsCancelFlushError)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not wait for the cancel flush (test hung)")
+	}
+}
+
+func testCloseReturnsCancelFlushError(t *testing.T) {
+	g := &gateSink{started: make(chan struct{}), release: make(chan struct{})}
+	ctx, cancelRun := context.WithCancel(context.Background())
+	b := NewBatcher(ctx, g, BatchOptions{MaxRecords: 10})
+	mustWrite(t, b, rec("a.one"))
+	cancelRun()
+	<-g.started // the cancel flush is running
+	done := make(chan error, 1)
+	go func() { done <- b.Close(context.Background()) }()
+	synctest.Wait() // Close is now waiting for the cancel flush
+	select {
+	case err := <-done:
+		t.Fatalf("Close returned %v before the cancel flush finished", err)
+	default:
+	}
+	close(g.release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "destination down") {
+		t.Fatalf("Close error = %v, want the cancel flush error", err)
+	}
+}
+
+// OnError may call Close while the ctx-cancel flush is reporting.
+func TestBatcherCloseFromOnErrorDoesNotHang(t *testing.T) {
+	g := &gateSink{started: make(chan struct{}), release: make(chan struct{})}
+	close(g.release)
+	ctx, cancelRun := context.WithCancel(context.Background())
+	var b *Batcher
+	done := make(chan error, 1)
+	b = NewBatcher(ctx, g, BatchOptions{MaxRecords: 10, OnError: func(error) {
+		done <- b.Close(context.Background())
+	}})
+	mustWrite(t, b, rec("a.one"))
+	cancelRun()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close called from OnError hung")
+	}
+}
+
 // badIndexSink always rejects a record index that doesn't exist, like a
 // buggy third-party sink. It stops after 100 calls so the test can't hang.
 type badIndexSink struct{ calls int }
