@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,6 +196,40 @@ func TestCLIHelp(t *testing.T) {
 	code, stdout, stderr := runCLI(t, nil, "", "-h")
 	if code != 0 || stdout != "" || !strings.Contains(stderr, "ETLLOG_SINK") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
+// TestEnvVarsDocumented fails when an Env* constant in the library is
+// missing from the -h text or the README, so the docs can't drift.
+func TestEnvVarsDocumented(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "../../config.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && strings.HasPrefix(vs.Names[0].Name, "Env") {
+			if lit, ok := vs.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				names = append(names, strings.Trim(lit.Value, `"`))
+			}
+		}
+		return true
+	})
+	if len(names) < 10 {
+		t.Fatalf("found only %d Env* constants in config.go; parser out of date?", len(names))
+	}
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, help := runCLI(t, nil, "", "-h")
+	for _, n := range names {
+		if !strings.Contains(help, n) {
+			t.Errorf("%s missing from -h usage text (cmd/etllog/main.go)", n)
+		}
+		if !strings.Contains(string(readme), "`"+n+"`") {
+			t.Errorf("%s missing from README.md", n)
+		}
 	}
 }
 
