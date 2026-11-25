@@ -85,7 +85,8 @@ func NewBatcher(ctx context.Context, inner Sink, opts BatchOptions) *Batcher {
 	return b
 }
 
-// Write buffers recs, flushing whenever a limit is reached. Errors from
+// Write buffers copies of recs, so the caller may reuse them right away.
+// It flushes whenever a limit is reached. Errors from
 // those flushes are returned here.
 func (b *Batcher) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	if err := ctx.Err(); err != nil {
@@ -104,6 +105,8 @@ func (b *Batcher) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	}
 	var errs []error
 	for _, r := range recs {
+		// Copy: the caller may reuse or change r before the batch is sent.
+		r = proto.Clone(r).(*etllogpb.JobRun) //nolint:forcetypeassert // Clone keeps the type
 		size := proto.Size(r)
 		if b.opts.MaxBytes > 0 && len(b.buf) > 0 && b.bufBytes+size > b.opts.MaxBytes {
 			errs = append(errs, b.flushLocked(ctx))

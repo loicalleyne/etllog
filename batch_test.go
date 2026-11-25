@@ -466,6 +466,18 @@ func TestBatcherCloseDeadlineStopsStuckIntervalFlush(t *testing.T) {
 	closeWithin(t, b)
 }
 
+func TestBatcherCopiesBufferedRecords(t *testing.T) {
+	f := &fakeSink{}
+	b := NewBatcher(context.Background(), f, BatchOptions{MaxRecords: 2})
+	r := rec("a.one")
+	mustWrite(t, b, r)
+	r.JobName = "a.two" // caller reuses the record
+	mustWrite(t, b, r)
+	if got, want := f.names(), []string{"a.one", "a.two"}; !slices.Equal(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+}
+
 func TestBatcherCloseDeadlineStopsStuckCancelFlush(t *testing.T) {
 	h := &hangSink{started: make(chan struct{}, 1)}
 	ctx, cancelRun := context.WithCancel(context.Background())
