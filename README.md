@@ -47,9 +47,10 @@ Resulting line:
 A failing job in a shell script:
 
 ```sh
-if ! ./load.sh; then
-  etllog -job-name sales.pg_to_bq.orders -status error -message "load.sh exited $?"
-fi
+./load.sh || {
+  rc=$?   # capture first: any later command overwrites $?
+  etllog -job-name sales.pg_to_bq.orders -status error -message "load.sh exited $rc"
+}
 ```
 
 ### Several records at once
