@@ -32,6 +32,7 @@ const (
 	SystemType_SYSTEM_TYPE_SNOWFLAKE   SystemType = 4
 	SystemType_SYSTEM_TYPE_BIGQUERY    SystemType = 5
 	SystemType_SYSTEM_TYPE_FILE        SystemType = 6
+	SystemType_SYSTEM_TYPE_S3          SystemType = 7
 )
 
 // Enum value maps for SystemType.
@@ -44,6 +45,7 @@ var (
 		4: "SYSTEM_TYPE_SNOWFLAKE",
 		5: "SYSTEM_TYPE_BIGQUERY",
 		6: "SYSTEM_TYPE_FILE",
+		7: "SYSTEM_TYPE_S3",
 	}
 	SystemType_value = map[string]int32{
 		"SYSTEM_TYPE_UNSPECIFIED": 0,
@@ -53,6 +55,7 @@ var (
 		"SYSTEM_TYPE_SNOWFLAKE":   4,
 		"SYSTEM_TYPE_BIGQUERY":    5,
 		"SYSTEM_TYPE_FILE":        6,
+		"SYSTEM_TYPE_S3":          7,
 	}
 )
 
@@ -149,7 +152,7 @@ type JobRun struct {
 	// Kafka topic, pg schema.table, gs://..., db.schema.table
 	SourceUri string     `protobuf:"bytes,3,opt,name=source_uri,json=sourceUri,proto3" json:"source_uri,omitempty"`
 	DestType  SystemType `protobuf:"varint,4,opt,name=dest_type,json=destType,proto3,enum=etllog.v1.SystemType" json:"dest_type,omitempty"`
-	// project.dataset.table, Kafka topic, ...
+	// project.dataset.table, Kafka topic, gs://..., s3://..., ...
 	DestUri        string `protobuf:"bytes,5,opt,name=dest_uri,json=destUri,proto3" json:"dest_uri,omitempty"`
 	ServiceAccount string `protobuf:"bytes,6,opt,name=service_account,json=serviceAccount,proto3" json:"service_account,omitempty"`
 	// Free text: Compute Engine, Cloud Run, ECS, ...
@@ -321,7 +324,7 @@ const file_etllog_v1_jobrun_proto_rawDesc = "" +
 	"bytesMoved\x88\x01\x01\x12\x12\n" +
 	"\x04tags\x18\x0e \x03(\tR\x04tagsB\x10\n" +
 	"\x0e_rows_affectedB\x0e\n" +
-	"\f_bytes_moved*\xbc\x01\n" +
+	"\f_bytes_moved*\xd0\x01\n" +
 	"\n" +
 	"SystemType\x12\x1b\n" +
 	"\x17SYSTEM_TYPE_UNSPECIFIED\x10\x00\x12\x1a\n" +
@@ -330,7 +333,8 @@ const file_etllog_v1_jobrun_proto_rawDesc = "" +
 	"\x0fSYSTEM_TYPE_GCS\x10\x03\x12\x19\n" +
 	"\x15SYSTEM_TYPE_SNOWFLAKE\x10\x04\x12\x18\n" +
 	"\x14SYSTEM_TYPE_BIGQUERY\x10\x05\x12\x14\n" +
-	"\x10SYSTEM_TYPE_FILE\x10\x06*h\n" +
+	"\x10SYSTEM_TYPE_FILE\x10\x06\x12\x12\n" +
+	"\x0eSYSTEM_TYPE_S3\x10\a*h\n" +
 	"\x06Status\x12\x16\n" +
 	"\x12STATUS_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eSTATUS_SUCCESS\x10\x01\x12\x10\n" +

@@ -15,7 +15,7 @@ message JobRun {
   // Kafka topic, pg schema.table, gs://..., db.schema.table
   string source_uri = 3;
   SystemType dest_type = 4;
-  // project.dataset.table, Kafka topic, ...
+  // project.dataset.table, Kafka topic, gs://..., s3://..., ...
   string dest_uri = 5;
 
   string service_account = 6;
@@ -42,6 +42,7 @@ enum SystemType {
   SYSTEM_TYPE_SNOWFLAKE = 4;
   SYSTEM_TYPE_BIGQUERY = 5;
   SYSTEM_TYPE_FILE = 6;
+  SYSTEM_TYPE_S3 = 7;
 }
 
 enum Status {
