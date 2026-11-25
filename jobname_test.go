@@ -12,6 +12,7 @@ func TestValidateJobName(t *testing.T) {
 		"marketing.click-events",
 		"orders",
 		"2026_backfill.orders",
+		strings.Repeat("a", maxJobNameLen),
 	}
 	invalid := []string{
 		"",
@@ -21,6 +22,9 @@ func TestValidateJobName(t *testing.T) {
 		".sales",
 		"sales.",
 		"_sales",
+		"-sales",
+		"sales._orders",
+		"sales.-orders",
 		"sales/orders",
 		strings.Repeat("a", maxJobNameLen+1),
 	}
