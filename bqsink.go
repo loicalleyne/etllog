@@ -285,11 +285,11 @@ func (s *BigQuerySink) Write(ctx context.Context, recs ...*etllogpb.JobRun) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := validateAll(recs); err != nil {
+		return err
+	}
 	rows := make([][]byte, len(recs))
 	for i, r := range recs {
-		if r == nil {
-			return fmt.Errorf("etllog: record %d is nil", i)
-		}
 		b, err := encodeBQRow(s.rowDesc, r)
 		if err != nil {
 			return fmt.Errorf("etllog: encode record %d: %w", i, err)

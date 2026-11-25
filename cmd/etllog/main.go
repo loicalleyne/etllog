@@ -129,20 +129,26 @@ Flags:
 		return usage("%v", err)
 	}
 
-	var recs []*etllogpb.JobRun
+	var (
+		recs  []*etllogpb.JobRun
+		lines []int // stdin line of each record, for error messages
+	)
 	if *useStdin {
 		for name := range set {
 			if name != "stdin" && name != "sink" && name != "file-path" {
 				return usage("-stdin cannot be combined with record flag -%s", name)
 			}
 		}
-		if recs, err = readNDJSON(stdin); err != nil {
+		if recs, lines, err = readNDJSON(stdin); err != nil {
 			return usage("stdin: %v", err)
 		}
 	} else {
 		r := &etllogpb.JobRun{
 			JobName: *jobName, Message: *message, SourceUri: *srcURI, DestUri: *dstURI,
 			ServiceAccount: *serviceAccount, ExecutionEnvironment: *execEnv, Tags: recTags,
+		}
+		if !set["job-name"] {
+			return usage("-job-name is required")
 		}
 		if !set["status"] {
 			return usage("-status is required")
@@ -161,10 +167,10 @@ Flags:
 				}
 			}
 		}
-		if r.StartedAt, err = parseTime("started-at", *startedAt, nil); err != nil {
+		if r.StartedAt, err = parseTime("started-at", *startedAt); err != nil {
 			return usage("%v", err)
 		}
-		if r.EndedAt, err = parseTime("ended-at", *endedAt, timestamppb.Now()); err != nil {
+		if r.EndedAt, err = parseTime("ended-at", *endedAt); err != nil {
 			return usage("%v", err)
 		}
 		if set["rows-affected"] {
@@ -173,13 +179,22 @@ Flags:
 		if set["bytes-moved"] {
 			r.BytesMoved = bytesMoved
 		}
-		if err := etllog.ValidateRecord(r); err != nil {
-			return usage("%v", err)
-		}
 		recs = []*etllogpb.JobRun{r}
 	}
-	for _, r := range recs {
+	now := timestamppb.Now()
+	for i, r := range recs {
+		if r.GetEndedAt() == nil {
+			r.EndedAt = now
+		}
 		if err := etllog.ApplyDefaults(r, lookup); err != nil {
+			return usage("%v", err)
+		}
+		// Validate after the defaults, which can make started_at later
+		// than ended_at. This is the only check for flag-built records.
+		if err := etllog.ValidateRecord(r); err != nil {
+			if *useStdin {
+				return usage("stdin: line %d: %v", lines[i], err)
+			}
 			return usage("%v", err)
 		}
 	}
@@ -207,18 +222,22 @@ Flags:
 	return exitOK
 }
 
-// parseTime parses flag -name, returning def when it wasn't given.
-func parseTime(name, v string, def *timestamppb.Timestamp) (*timestamppb.Timestamp, error) {
+// parseTime parses flag -name, returning nil when it wasn't given.
+func parseTime(name, v string) (*timestamppb.Timestamp, error) {
 	if v == "" {
-		return def, nil
+		return nil, nil
 	}
 	return etllog.ParseTime("-"+name, v)
 }
 
-// readNDJSON parses and validates every line before anything is written,
-// so bad input never produces a partial log.
-func readNDJSON(r io.Reader) ([]*etllogpb.JobRun, error) {
-	var recs []*etllogpb.JobRun
+// readNDJSON parses every line before anything is written, so bad input
+// never produces a partial log. It also returns each record's line number,
+// so validation errors in run point at the right line.
+func readNDJSON(r io.Reader) ([]*etllogpb.JobRun, []int, error) {
+	var (
+		recs  []*etllogpb.JobRun
+		lines []int
+	)
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for n := 1; sc.Scan(); n++ {
@@ -228,18 +247,16 @@ func readNDJSON(r io.Reader) ([]*etllogpb.JobRun, error) {
 		}
 		rec := &etllogpb.JobRun{}
 		if err := protojson.Unmarshal([]byte(line), rec); err != nil {
-			return nil, fmt.Errorf("line %d: %w", n, err)
-		}
-		if err := etllog.ValidateRecord(rec); err != nil {
-			return nil, fmt.Errorf("line %d: %w", n, err)
+			return nil, nil, fmt.Errorf("line %d: %w", n, err)
 		}
 		recs = append(recs, rec)
+		lines = append(lines, n)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(recs) == 0 {
-		return nil, errors.New("no records")
+		return nil, nil, errors.New("no records")
 	}
-	return recs, nil
+	return recs, lines, nil
 }

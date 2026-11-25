@@ -66,7 +66,7 @@ When a field is not given explicitly:
 
 | Field                   | Default                           |
 |-------------------------|-----------------------------------|
-| `ended_at`              | now (CLI only)                    |
+| `ended_at`              | now (CLI, flags and `-stdin`)     |
 | `started_at`            | `$ETLLOG_STARTED_AT`, if set      |
 | `execution_environment` | the machine's hostname            |
 
@@ -78,7 +78,7 @@ When a field is not given explicitly:
 | `-status` | **Required.** `success`, `error` (job crashed), `fail` (data rejected), `skip` |
 | `-source-type`, `-dest-type` | `postgresql`, `kafka`, `gcs`, `snowflake`, `bigquery`, `file` |
 | `-source-uri`, `-dest-uri` | e.g. `public.orders`, `gs://bucket/path`, `project.dataset.table` |
-| `-started-at`, `-ended-at` | RFC 3339 timestamps |
+| `-started-at`, `-ended-at` | RFC 3339 timestamps. `started_at` must not be after `ended_at`. |
 | `-rows-affected`, `-bytes-moved` | Counts. They are omitted (NULL) unless passed, and must not be negative. |
 | `-message` | Free text or JSON |
 | `-tag` | Repeatable |
@@ -168,6 +168,7 @@ import (
 	"os"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/loicalleyne/etllog"
@@ -196,21 +197,18 @@ func main() {
 
 	// ... run the job ...
 
-	rows := int64(42000)
 	rec := &etllogpb.JobRun{
 		JobName:      "sales.pg_to_bq.orders",
 		Status:       etllogpb.Status_STATUS_SUCCESS,
 		StartedAt:    timestamppb.New(start),
 		EndedAt:      timestamppb.Now(),
-		RowsAffected: &rows,
+		RowsAffected: proto.Int64(42000), // optional counts are pointers; nil = NULL
 	}
 	if err := etllog.ApplyDefaults(rec, os.LookupEnv); err != nil { // hostname, ETLLOG_STARTED_AT
 		log.Fatal(err)
 	}
-	if err := etllog.ValidateRecord(rec); err != nil {
-		log.Fatal(err)
-	}
-	if err := sink.Write(ctx, rec); err != nil {
+	if err := sink.Write(ctx, rec); err != nil { // validates rec first
+
 		log.Print(err)
 	}
 }
@@ -218,7 +216,7 @@ func main() {
 
 The main API:
 
-- `Sink`: the interface every destination implements, `Write(ctx, recs...)` and `Close(ctx)`. After `Close`, writes return `ErrClosed`.
+- `Sink`: the interface every destination implements, `Write(ctx, recs...)` and `Close(ctx)`. `Write` checks every record with `ValidateRecord` first; if one is invalid, nothing is written. After `Close`, writes return `ErrClosed`.
 - `NewFileSink`, `NewKafkaSink`, `NewBigQuerySink`: build a destination directly, without env config.
 - `NewBatcher(ctx, sink, BatchOptions{...})`: adds batching (by count, bytes or interval) and retries to any sink. Cancelling `ctx` flushes and closes it. Without `OnError`, errors from background flushes are returned by `Close`: the first 10, plus a count of the rest.
 - `ConfigFromEnv`, `Config.Open`: build the sink from the environment.

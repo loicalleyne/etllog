@@ -129,6 +129,34 @@ func TestCLIStdinRejectsNegativeCounts(t *testing.T) {
 	}
 }
 
+// The start-after-end check runs after defaults, so it must still name the
+// input line (not the record count, which differs once there are blank lines).
+func TestCLIStdinStartAfterEndNamesLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.ndjson")
+	in := `{"jobName":"a.one","status":"STATUS_SUCCESS","endedAt":"2026-01-01T00:00:00Z"}` + "\n\n\n" +
+		`{"jobName":"a.two","status":"STATUS_SUCCESS","endedAt":"2026-01-01T00:00:00Z"}` + "\n"
+	env := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path, "ETLLOG_STARTED_AT": "2026-06-01T00:00:00Z"}
+	code, _, stderr := runCLI(t, env, in, "-stdin")
+	if code != exitUsage || !strings.Contains(stderr, "stdin: line 1: started_at") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	in = `{"jobName":"a.one","status":"STATUS_SUCCESS","startedAt":"2025-01-01T00:00:00Z"}` + "\n\n\n" +
+		`{"jobName":"a.two","status":"STATUS_SUCCESS","endedAt":"2026-01-01T00:00:00Z"}` + "\n"
+	code, _, stderr = runCLI(t, env, in, "-stdin")
+	if code != exitUsage || !strings.Contains(stderr, "stdin: line 4: started_at") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestCLIStdinRejectsUnknownEnum(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.ndjson")
+	in := `{"jobName":"a.one","status":99}` + "\n"
+	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path}, in, "-stdin")
+	if code != exitUsage || !strings.Contains(stderr, "unknown enum value 99") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+}
+
 func TestCLIUsageErrors(t *testing.T) {
 	file := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": filepath.Join(t.TempDir(), "x")}
 	for name, tc := range map[string]struct {
@@ -138,6 +166,7 @@ func TestCLIUsageErrors(t *testing.T) {
 	}{
 		"no sink":         {nil, []string{"-job-name", "a.b", "-status", "success"}, "ETLLOG_SINK"},
 		"bad job name":    {file, []string{"-job-name", "Bad", "-status", "success"}, "job_name"},
+		"missing name":    {file, []string{"-status", "success"}, "-job-name is required"},
 		"missing status":  {file, []string{"-job-name", "a.b"}, "status"},
 		"bad status":      {file, []string{"-job-name", "a.b", "-status", "ok"}, "status"},
 		"bad time":        {file, []string{"-job-name", "a.b", "-status", "success", "-started-at", "yesterday"}, "started-at"},
@@ -146,6 +175,12 @@ func TestCLIUsageErrors(t *testing.T) {
 		"stdin and flags": {file, []string{"-stdin", "-job-name", "a.b"}, "-stdin"},
 		"negative rows":   {file, []string{"-job-name", "a.b", "-status", "success", "-rows-affected", "-1"}, "rows_affected"},
 		"negative bytes":  {file, []string{"-job-name", "a.b", "-status", "success", "-bytes-moved", "-1"}, "bytes_moved"},
+		"start after end": {file, []string{"-job-name", "a.b", "-status", "success", "-started-at", "2026-11-20T12:00:00Z", "-ended-at", "2026-11-20T10:00:00Z"}, "after ended_at"},
+		"future env start": {
+			map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": file["ETLLOG_FILE_PATH"], "ETLLOG_STARTED_AT": "2999-01-01T00:00:00Z"},
+			[]string{"-job-name", "a.b", "-status", "success"},
+			"after ended_at",
+		},
 	} {
 		code, stdout, stderr := runCLI(t, tc.env, "", tc.args...)
 		if code != exitUsage || !strings.Contains(stderr, tc.want) || stdout != "" {
@@ -196,12 +231,13 @@ func TestCLIStartedAtAndHostFromEnv(t *testing.T) {
 func TestCLIStdinGetsDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.ndjson")
 	env := map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path, "ETLLOG_STARTED_AT": "2026-11-20T10:00:00Z"}
-	in := `{"jobName":"a.one","status":"STATUS_SUCCESS"}` + "\n" + `{"jobName":"a.two","status":"STATUS_SUCCESS","startedAt":"2026-11-20T11:00:00Z"}` + "\n"
+	in := `{"jobName":"a.one","status":"STATUS_SUCCESS"}` + "\n" + `{"jobName":"a.two","status":"STATUS_SUCCESS","startedAt":"2026-11-20T11:00:00Z","endedAt":"2026-11-20T12:00:00Z"}` + "\n"
 	if code, _, stderr := runCLI(t, env, in, "-stdin"); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 	got := readRecords(t, path)
-	if got[0].GetStartedAt().AsTime().Hour() != 10 || got[1].GetStartedAt().AsTime().Hour() != 11 || got[0].GetExecutionEnvironment() == "" {
+	if got[0].GetStartedAt().AsTime().Hour() != 10 || got[1].GetStartedAt().AsTime().Hour() != 11 || got[0].GetExecutionEnvironment() == "" ||
+		got[0].GetEndedAt() == nil || got[1].GetEndedAt().AsTime().Hour() != 12 {
 		t.Fatalf("got %v", got)
 	}
 }

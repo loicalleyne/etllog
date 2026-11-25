@@ -117,10 +117,10 @@ func (s *KafkaSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 		return err
 	}
 	krs := make([]*kgo.Record, len(recs))
+	if err := validateAll(recs); err != nil {
+		return err
+	}
 	for i, r := range recs {
-		if r == nil {
-			return fmt.Errorf("etllog: record %d is nil", i)
-		}
 		v, err := ndjson.Marshal(r)
 		if err != nil {
 			return fmt.Errorf("etllog: encode record %d: %w", i, err)

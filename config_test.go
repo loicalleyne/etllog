@@ -118,12 +118,32 @@ func TestValidateRecord(t *testing.T) {
 	if err := ValidateRecord(zero); err != nil {
 		t.Fatalf("zero counts are valid: %v", err)
 	}
+	same := timestamppb.New(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC))
+	if err := ValidateRecord(&etllogpb.JobRun{JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, StartedAt: same, EndedAt: same}); err != nil {
+		t.Fatalf("equal start and end are valid: %v", err)
+	}
 	for name, r := range map[string]*etllogpb.JobRun{
-		"nil":       nil,
-		"bad name":  {JobName: "A B", Status: etllogpb.Status_STATUS_SUCCESS},
-		"no status": {JobName: "a.b"},
-		"neg rows":  {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, RowsAffected: proto.Int64(-1)},
-		"neg bytes": {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, BytesMoved: proto.Int64(-5)},
+		"nil":                 nil,
+		"bad name":            {JobName: "A B", Status: etllogpb.Status_STATUS_SUCCESS},
+		"no status":           {JobName: "a.b"},
+		"neg rows":            {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, RowsAffected: proto.Int64(-1)},
+		"neg bytes":           {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, BytesMoved: proto.Int64(-5)},
+		"unknown status":      {JobName: "a.b", Status: etllogpb.Status(99)},
+		"unknown source type": {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, SourceType: etllogpb.SystemType(99)},
+		"unknown dest type":   {JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS, DestType: etllogpb.SystemType(-1)},
+		"started_at out of range": {
+			JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS,
+			StartedAt: &timestamppb.Timestamp{Seconds: 1e12},
+		},
+		"ended_at bad nanos": {
+			JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS,
+			EndedAt: &timestamppb.Timestamp{Nanos: -1},
+		},
+		"start after end": {
+			JobName: "a.b", Status: etllogpb.Status_STATUS_SUCCESS,
+			StartedAt: timestamppb.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)),
+			EndedAt:   timestamppb.New(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
+		},
 	} {
 		if err := ValidateRecord(r); err == nil {
 			t.Errorf("%s: expected error", name)
@@ -146,6 +166,48 @@ func TestConfigFromEnvRetry(t *testing.T) {
 		if _, err := ConfigFromEnv(env(map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": "x", kv[0]: kv[1]})); err == nil {
 			t.Errorf("%s=%s: expected error", kv[0], kv[1])
 		}
+	}
+}
+
+func TestSinksRejectInvalidRecords(t *testing.T) {
+	bad := &etllogpb.JobRun{JobName: "a.b"} // no status
+	for name, batch := range map[string]BatchOptions{"unbatched": {}, "batched": {MaxRecords: 10}} {
+		path := filepath.Join(t.TempDir(), "o.ndjson")
+		s, err := Config{Sink: SinkFile, FilePath: path, Batch: batch}.Open(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Write(context.Background(), rec("a.ok"), bad); err == nil || !strings.Contains(err.Error(), "record 1") {
+			t.Errorf("%s: got %v, want record 1 rejected", name, err)
+		}
+		if err := s.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(path); len(b) != 0 { //nolint:gosec // test temp file
+			t.Errorf("%s: nothing should be written, got %q", name, b)
+		}
+	}
+}
+
+// A record the encoders would reject must not reach the buffer, or it
+// fails the flush and the good records batched with it are dropped.
+func TestBatcherBadRecordDoesNotSinkBatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "o.ndjson")
+	s, err := Config{Sink: SinkFile, FilePath: path, Batch: BatchOptions{MaxRecords: 10}}.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, s, rec("a.good"))
+	bad := rec("a.bad")
+	bad.EndedAt = &timestamppb.Timestamp{Seconds: 1e12}
+	if err := s.Write(context.Background(), bad); err == nil {
+		t.Fatal("out-of-range timestamp should be rejected at Write")
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := readLines(t, path); len(got) != 1 {
+		t.Fatalf("got %d records, want the good one", len(got))
 	}
 }
 

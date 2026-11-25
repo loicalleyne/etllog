@@ -51,10 +51,10 @@ func (s *FileSink) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 		return err
 	}
 	var buf bytes.Buffer
+	if err := validateAll(recs); err != nil {
+		return err
+	}
 	for i, r := range recs {
-		if r == nil {
-			return fmt.Errorf("etllog: record %d is nil", i)
-		}
 		b, err := ndjson.Marshal(r)
 		if err != nil {
 			return fmt.Errorf("etllog: encode record %d: %w", i, err)

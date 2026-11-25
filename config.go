@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/loicalleyne/etllog/etllogpb"
@@ -258,7 +259,9 @@ func parseEnum(s, prefix string, values map[string]int32) (int32, error) {
 
 // ValidateRecord checks the fields every record must have: a valid
 // job_name and a status. rows_affected and bytes_moved, when set, must not
-// be negative.
+// be negative, and started_at must not be after ended_at when both are set.
+// Enum fields must hold a defined value, and timestamps must be valid
+// (years 1 to 9999).
 func ValidateRecord(r *etllogpb.JobRun) error {
 	if r == nil {
 		return errors.New("etllog: record is nil")
@@ -274,6 +277,30 @@ func ValidateRecord(r *etllogpb.JobRun) error {
 	}
 	if r.BytesMoved != nil && r.GetBytesMoved() < 0 {
 		return fmt.Errorf("etllog: bytes_moved is %d: must not be negative", r.GetBytesMoved())
+	}
+	// Values the encoders reject must fail here, before a Batcher buffers
+	// them: otherwise one bad record fails (and drops) its whole batch.
+	for _, e := range []struct {
+		name string
+		v    protoreflect.Enum
+	}{{"status", r.GetStatus()}, {"source_type", r.GetSourceType()}, {"dest_type", r.GetDestType()}} {
+		if e.v.Descriptor().Values().ByNumber(e.v.Number()) == nil {
+			return fmt.Errorf("etllog: %s: unknown enum value %d", e.name, e.v.Number())
+		}
+	}
+	for _, t := range []struct {
+		name string
+		ts   *timestamppb.Timestamp
+	}{{"started_at", r.GetStartedAt()}, {"ended_at", r.GetEndedAt()}} {
+		if t.ts != nil {
+			if err := t.ts.CheckValid(); err != nil {
+				return fmt.Errorf("etllog: %s: %w", t.name, err)
+			}
+		}
+	}
+	if s, e := r.GetStartedAt(), r.GetEndedAt(); s != nil && e != nil && s.AsTime().After(e.AsTime()) {
+		return fmt.Errorf("etllog: started_at %s is after ended_at %s",
+			s.AsTime().Format(time.RFC3339Nano), e.AsTime().Format(time.RFC3339Nano))
 	}
 	return nil
 }

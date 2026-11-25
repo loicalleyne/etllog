@@ -91,10 +91,8 @@ func (b *Batcher) Write(ctx context.Context, recs ...*etllogpb.JobRun) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for i, r := range recs {
-		if r == nil {
-			return fmt.Errorf("etllog: record %d is nil", i)
-		}
+	if err := validateAll(recs); err != nil {
+		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
