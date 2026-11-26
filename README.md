@@ -61,6 +61,21 @@ A failing job in a shell script:
 etllog -stdin < runs.ndjson
 ```
 
+### From Python
+
+No package needed: pipe records to `-stdin`. Configuration comes from the same `ETLLOG_*` environment variables, which the subprocess inherits.
+
+```python
+import json, subprocess
+
+def log_runs(*runs):  # dicts keyed by JobRun field names; enums as full names, e.g. "STATUS_SUCCESS"
+    subprocess.run(["etllog", "-stdin"],
+                   input="\n".join(json.dumps(r) for r in runs),
+                   text=True, check=True)  # raises CalledProcessError if any record is invalid
+
+log_runs({"job_name": "sales.orders", "status": "STATUS_SUCCESS", "rows_affected": 42000})
+```
+
 ### Automatic fields
 
 When a field is not given explicitly:

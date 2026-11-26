@@ -101,12 +101,12 @@ func TestCLIEndedAtDefaultsToNow(t *testing.T) {
 
 func TestCLIStdinNDJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.ndjson")
-	in := `{"jobName":"a.one","status":"STATUS_SUCCESS"}` + "\n\n" + `{"job_name":"a.two","status":"STATUS_FAIL"}` + "\n"
+	in := `{"jobName":"a.one","status":"STATUS_SUCCESS"}` + "\n\n" + `{"job_name":"a.two","status":"STATUS_FAIL","rows_affected":42}` + "\n" // bare JSON number, as Python's json.dumps writes it
 	code, _, stderr := runCLI(t, map[string]string{"ETLLOG_SINK": "file", "ETLLOG_FILE_PATH": path, "ETLLOG_BATCH_MAX_RECORDS": "100"}, in, "-stdin")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	if got := readRecords(t, path); len(got) != 2 || got[1].GetJobName() != "a.two" {
+	if got := readRecords(t, path); len(got) != 2 || got[1].GetJobName() != "a.two" || got[1].GetRowsAffected() != 42 {
 		t.Fatalf("got %v", got)
 	}
 }
